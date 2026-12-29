@@ -30,6 +30,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PYTHONUTF8: "1"
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
       - name: 解析并校验 Tag
         shell: bash
         env:
@@ -83,10 +87,6 @@ jobs:
               sys.exit(1)
           PY
           fi
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: 校验版本文件一致性
         shell: bash
