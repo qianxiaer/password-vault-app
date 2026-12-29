@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Password Vault main window capability",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "core:webview:default",
+    "core:window:default",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}

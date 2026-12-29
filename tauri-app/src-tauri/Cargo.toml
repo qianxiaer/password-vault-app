@@ -1,0 +1,33 @@
+[package]
+name = "password-vault"
+version = "1.0.0"
+description = "Password Vault - 本地加密密码管理（Rust + Tauri 2）"
+authors = ["PasswordVault"]
+edition = "2021"
+
+[lib]
+name = "password_vault_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vault-core = { path = "../crates/vault-core" }
+dirs = "6"
+arboard = "3"
+zeroize = "1"
+url = "2"
+
+
+[profile.release]
+overflow-checks = true
+strip = true
+opt-level = 3
+lto = "thin"
+codegen-units = 1

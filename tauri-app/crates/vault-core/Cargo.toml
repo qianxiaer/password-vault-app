@@ -1,0 +1,27 @@
+[package]
+name = "vault-core"
+version = "1.0.0"
+edition = "2021"
+description = "Password Vault 核心：与旧 PyQt6 版兼容的加密、数据库、生成器、体检与更新"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+pbkdf2 = "0.12"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+base64 = "0.22"
