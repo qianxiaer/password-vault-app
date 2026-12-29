@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.0.1
+
+- 修复 Release Workflow 中 checkout 与版本校验的执行顺序，确保推送版本 Tag 直接触发云端四件套构建与发布
+- 同步版本号至 v1.0.1
+
 ## v1.0.0
 
 - 重构为 Rust + Tauri 2（tauri-app/），功能与旧 PyQt6 版对齐
