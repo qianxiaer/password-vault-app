@@ -17,8 +17,6 @@ use vault_core::generator::{evaluate_strength, generate, GeneratorOptions, Stren
 use vault_core::updater::{self, UpdateInfo, UpdaterState};
 
 const CLIPBOARD_CLEAR_MS: u64 = 45_000;
-const KEYRING_SERVICE: &str = "PasswordVault";
-const KEYRING_USER: &str = "github-update-token";
 
 pub struct AppState {
     db: Database,
@@ -462,33 +460,7 @@ fn restore_backup(state: State<'_, AppState>, src: String) -> Result<String, Str
     Ok(safety)
 }
 
-// ---- 更新：令牌存系统凭据管理器，不落盘明文 ----
-fn read_update_token() -> Option<String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
-    entry
-        .get_password()
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-}
-
-#[tauri::command]
-fn update_token_status() -> bool {
-    read_update_token().is_some()
-}
-
-#[tauri::command]
-fn set_update_token(token: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| format!("凭据管理器不可用: {e}"))?;
-    if token.trim().is_empty() {
-        let _ = entry.delete_credential();
-        return Ok(());
-    }
-    entry
-        .set_password(token.trim())
-        .map_err(|e| format!("保存令牌失败: {e}"))
-}
-
+// ---- 更新：仓库已公开，匿名拉取 latest.json，无需令牌 ----
 #[derive(Serialize)]
 struct UpdateInfoView {
     current_version: String,
@@ -500,7 +472,7 @@ struct UpdateInfoView {
     asset_size: u64,
     can_hot_swap: bool,
     writable_reason: Option<String>,
-    via_api: bool,
+    asset_kind: String,
 }
 
 impl From<&UpdateInfo> for UpdateInfoView {
@@ -515,7 +487,10 @@ impl From<&UpdateInfo> for UpdateInfoView {
             asset_size: info.asset_size,
             can_hot_swap: info.can_hot_swap,
             writable_reason: info.writable_reason.clone(),
-            via_api: info.via_api,
+            asset_kind: match info.asset_kind {
+                updater::AssetKind::Portable => "portable".to_string(),
+                updater::AssetKind::Installer => "installer".to_string(),
+            },
         }
     }
 }
@@ -524,10 +499,7 @@ impl From<&UpdateInfo> for UpdateInfoView {
 async fn check_for_updates(
     state: State<'_, AppState>,
 ) -> Result<UpdateInfoView, String> {
-    let token = read_update_token();
-    let info = tauri::async_runtime::spawn_blocking(move || {
-        updater::check_for_updates(token.as_deref())
-    })
+    let info = tauri::async_runtime::spawn_blocking(updater::check_for_updates)
     .await
     .map_err(|e| format!("检查更新任务失败: {e}"))??;
     let view = UpdateInfoView::from(&info);
@@ -552,11 +524,10 @@ async fn download_update(
     if !info.has_update {
         return Err("当前已是最新版本".to_string());
     }
-    let token = read_update_token();
     // UpdaterState 需跨线程共享：用原始指针不安全，改为在阻塞线程内
     // 借用全局静态状态（见下方 UPDATER）。
     let session = tauri::async_runtime::spawn_blocking(move || {
-        updater::download_update(updater_state(), &info, token.as_deref(), |done, total| {
+        updater::download_update(updater_state(), &info, |done, total| {
             let _ = app.emit(
                 "update-progress",
                 serde_json::json!({ "done": done, "total": total }),
@@ -633,8 +604,6 @@ pub fn run() {
             export_backup,
             validate_backup,
             restore_backup,
-            update_token_status,
-            set_update_token,
             check_for_updates,
             download_update,
             apply_update_and_restart,

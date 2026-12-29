@@ -35,15 +35,10 @@
 `latest.json` 清单 + `SHA256SUMS.txt` 强制校验 + 只升不降 +
 PE 版本校验 + 后端下载会话制 + 同目录热替换重启。
 
-**仓库为私有时的取舍**（二选一，代码两种都支持）：
-
-1. **填只读令牌（保持私有）**：在 GitHub 创建 fine-grained PAT，
-   仅授权本仓 `Contents: Read`，在软件「检查更新」里填入。
-   令牌存系统凭据管理器（Windows 凭据管理器），不落盘明文、不进日志，
-   只发往 `api.github.com`，重定向到资产域名时不再携带。
-   代价：令牌过期需重新填；令牌泄露的影响限于读本仓内容。
-2. **仓库改公开（匿名更新）**：无需令牌，`latest.json` 匿名可达。
-   代价：源码公开（代码本身无密钥，数据库不在仓库里）。
+仓库已改公开，匿名拉取 `latest.json`，无需令牌（源码无密钥，数据库不在仓库里）。
+发版资产四件套：绿色单文件 `PasswordVault.exe`、NSIS 安装包
+`PasswordVault_<版本>_x64-setup.exe`、`SHA256SUMS.txt`、`latest.json`。
+便携版走同目录热替换，安装版走静默安装，两条路不混。
 
 发版 workflow（`.github/workflows/release.yml`）推送 `v*` Tag 触发：
 Windows runner 构建单 exe + NSIS 安装包，精确收集产物、校验 PE 版本、

@@ -6,11 +6,12 @@
 //! - 后端下载会话制：界面只触发下载/应用，路径与哈希全由后端持有
 //! - Windows 同目录原子换名热替换 + --wait-pid 协作退出与残留清理
 //!
-//! 仓库当前为私有：无令牌时走公开 latest.json（仅仓库公开后可用）；
-//! 配置了只读令牌（fine-grained PAT，仅本仓 Contents: Read）时走
-//! GitHub API，令牌只发往 api.github.com，重定向到资产域名时不再携带。
-//! 令牌由应用层存系统凭据管理器，本模块不落盘、不记日志。
-//! 单 exe 便携版，无安装包；旧 PyQt6 版没有更新机制，需手动下载一次新版。
+//! 仓库已改公开：匿名拉取 latest.json，无需任何令牌。
+//! 资产分两类：便携版 PasswordVault.exe 走热替换；NSIS 安装包
+//! PasswordVault_<版本>_x64-setup.exe 走静默安装。安装版（位于
+//! %LOCALAPPDATA%\Programs 或 Program Files）或目录不可写时优先
+//! 安装包，便携版优先热替换，不混用。
+//! 旧 PyQt6 版没有更新机制，需手动下载一次新版。
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -35,11 +36,50 @@ pub const GITHUB_ASSET_HOSTS: [&str; 2] = [
 pub const UPDATE_LATEST_URL: &str =
     "https://github.com/qianxiaer/password-vault-app/releases/latest/download/latest.json";
 pub const ASSET_NAME: &str = "PasswordVault.exe";
-pub const GITHUB_API_HOST: &str = "api.github.com";
-pub const GITHUB_API_RELEASES_PREFIX: &str =
-    "/repos/qianxiaer/password-vault-app/releases/";
-pub const UPDATE_API_LATEST_URL: &str =
-    "https://api.github.com/repos/qianxiaer/password-vault-app/releases/latest";
+
+pub fn installer_asset_name(version: &str) -> String {
+    format!("PasswordVault_{version}_x64-setup.exe")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+    Portable,
+    Installer,
+}
+
+pub fn classify_asset_name(name: &str, latest_version: &str) -> Option<AssetKind> {
+    if name.eq_ignore_ascii_case(ASSET_NAME) {
+        Some(AssetKind::Portable)
+    } else if name == installer_asset_name(latest_version) {
+        Some(AssetKind::Installer)
+    } else {
+        None
+    }
+}
+
+pub fn prefer_installer(installed: bool, dir_writable: bool) -> bool {
+    installed || !dir_writable
+}
+
+pub fn is_installed_path(exe: &Path, install_dirs: &[PathBuf]) -> bool {
+    fn norm(p: &Path) -> String {
+        p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    }
+    let exe_norm = norm(exe);
+    install_dirs.iter().any(|dir| {
+        let d = norm(dir);
+        !d.is_empty() && exe_norm.starts_with(&format!("{d}\\"))
+    })
+}
+
+fn install_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = ["ProgramW6432", "PROGRAMFILES", "PROGRAMFILES(X86)"]
+        .iter().filter_map(|k| std::env::var_os(k)).map(PathBuf::from).collect();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("Programs"));
+    }
+    dirs
+}
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024; // 1 MiB
 const MAX_SHA256SUMS_BYTES: u64 = 64 * 1024; // 64 KiB
@@ -118,12 +158,6 @@ struct ManifestAsset {
     sha256: Option<String>,
     #[serde(default)]
     browser_download_url: String,
-    /// GitHub API 资产地址（私有仓令牌模式使用）
-    #[serde(default)]
-    url: String,
-    /// GitHub API 返回的 "sha256:<hex>"（可能缺失）
-    #[serde(default)]
-    digest: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,14 +169,13 @@ pub struct UpdateInfo {
     pub html_url: Option<String>,
     pub has_update: bool,
     pub asset_name: String,
+    pub asset_kind: AssetKind,
     pub asset_size: u64,
     pub asset_sha256: Option<String>,
     pub asset_url: String,
     pub sha256sums_url: String,
     pub can_hot_swap: bool,
     pub writable_reason: Option<String>,
-    /// true 表示资产 URL 为 GitHub API 地址，下载需带令牌
-    pub via_api: bool,
 }
 
 fn percent_decode_once(input: &str) -> Result<String, String> {
@@ -249,36 +282,6 @@ pub fn validate_asset_url(raw: &str, tag_name: &str, file_name: &str) -> Result<
     Ok(parsed)
 }
 
-/// GitHub API URL 白名单（令牌模式）：https/443/api.github.com/本仓 releases 前缀。
-pub fn validate_api_url(raw: &str) -> Result<url::Url, String> {
-    let trimmed = raw.trim();
-    if trimmed.bytes().any(|b| b == 0 || b == b'\\' || b < 0x20 || b == 0x7f) {
-        return Err("API URL 包含非法字符".to_string());
-    }
-    if trimmed.contains("/../") || trimmed.ends_with("/..") || trimmed.contains("/./") {
-        return Err("API URL 不允许路径穿越".to_string());
-    }
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("API URL 解析失败: {e}"))?;
-    if parsed.scheme() != "https"
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.host_str() != Some(GITHUB_API_HOST)
-        || parsed.port().is_some_and(|p| p != 443)
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err("API URL 不在白名单内".to_string());
-    }
-    let path = parsed.path();
-    let lower = path.to_ascii_lowercase();
-    if ["%2e", "%2f", "%5c", "%00"].iter().any(|f| lower.contains(f))
-        || !path.starts_with(GITHUB_API_RELEASES_PREFIX)
-    {
-        return Err("API URL 路径超出允许范围".to_string());
-    }
-    Ok(parsed)
-}
-
 /// 每一跳重定向校验：只允许
 /// - github.com 本仓下载/latest 前缀（无查询参数），或
 /// - GitHub 资产域名（https/443，允许签名查询参数，路径无穿越、无 userinfo）。
@@ -301,7 +304,6 @@ pub fn validate_redirect_url(raw: &str) -> Result<(), String> {
         return Err("重定向仅允许 443 端口".to_string());
     }
     match parsed.host_str() {
-        Some(GITHUB_API_HOST) => validate_api_url(trimmed).map(|_| ()),
         Some(GITHUB_HOST) => validate_update_url(trimmed, GITHUB_DL_PREFIX)
             .or_else(|_| validate_update_url(trimmed, GITHUB_LATEST_PREFIX))
             .map(|_| ()),
@@ -403,8 +405,6 @@ fn http_get_following(
     agent: &ureq::Agent,
     initial_url: &str,
     what: &str,
-    token: Option<&str>,
-    accept: Option<&str>,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
     let mut current = initial_url.to_string();
     for hop in 0..=MAX_REDIRECTS {
@@ -412,19 +412,6 @@ fn http_get_following(
             .get(&current)
             .header("Cache-Control", "no-store")
             .header("User-Agent", concat!("PasswordVault/", env!("CARGO_PKG_VERSION")));
-        if let Some(accept) = accept {
-            req = req.header("Accept", accept);
-        }
-        // 令牌只发往 api.github.com，重定向到资产域名后绝不携带
-        let host_is_api = url::Url::parse(&current)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h == GITHUB_API_HOST))
-            .unwrap_or(false);
-        if let (Some(token), true) = (token, host_is_api) {
-            req = req
-                .header("Authorization", &format!("Bearer {token}"))
-                .header("X-GitHub-Api-Version", "2022-11-28");
-        }
         let resp = req
             .call()
             .map_err(|e| format!("请求{what}失败: {e}"))?;
@@ -469,11 +456,9 @@ fn fetch_bytes_limited(
     url: &str,
     limit: u64,
     what: &str,
-    token: Option<&str>,
-    accept: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let agent = build_agent();
-    let mut resp = http_get_following(&agent, url, what, token, accept)?;
+    let mut resp = http_get_following(&agent, url, what)?;
     if let Some(len) = resp.body_mut().content_length() {
         if len > limit {
             return Err(format!("{what}超出大小上限（{len} 字节）"));
@@ -748,41 +733,17 @@ fn old_backup_path(current_exe: &Path) -> PathBuf {
     current_exe.with_file_name(format!("{name}.old"))
 }
 
-/// 检查更新（阻塞网络调用，须在后台线程执行）。
-/// token 为 Some 时走 GitHub API（私有仓）；None 时走公开 latest.json。
-pub fn check_for_updates(token: Option<&str>) -> Result<UpdateInfo, String> {
+/// 检查更新（阻塞网络调用，须在后台线程执行）。匿名拉取 latest.json。
+pub fn check_for_updates() -> Result<UpdateInfo, String> {
     let current_ver = current_version();
-    let via_api = token.map(|t| !t.trim().is_empty()).unwrap_or(false);
-    let bytes = if via_api {
-        validate_api_url(UPDATE_API_LATEST_URL)?;
-        fetch_bytes_limited(
-            UPDATE_API_LATEST_URL,
-            MAX_MANIFEST_BYTES,
-            "GitHub 最新发布信息",
-            token,
-            Some("application/vnd.github+json"),
-        )
-        .map_err(|e| format!("{e}（请确认令牌有效且仅授权本仓 Contents: Read）"))?
-    } else {
-        validate_update_url(UPDATE_LATEST_URL, GITHUB_LATEST_PREFIX)?;
-        fetch_bytes_limited(
-            UPDATE_LATEST_URL,
-            MAX_MANIFEST_BYTES,
-            "更新清单 latest.json",
-            None,
-            None,
-        )
-        .map_err(|e| {
-            format!("{e}（仓库为私有时匿名检查不可用，请在更新设置里填只读令牌，或把仓库改公开）")
-        })?
-    };
+    validate_update_url(UPDATE_LATEST_URL, GITHUB_LATEST_PREFIX)?;
+    let bytes = fetch_bytes_limited(UPDATE_LATEST_URL, MAX_MANIFEST_BYTES, "更新清单 latest.json")?;
     let manifest: ReleaseManifest = serde_json::from_slice(&bytes)
         .map_err(|e| format!("解析更新清单失败: {e}"))?;
     if manifest.draft || manifest.prerelease {
         return Err("更新清单为草稿/预发布，已忽略".to_string());
     }
     let latest_ver = ParsedVersion::parse_tag(&manifest.tag_name)?;
-
     let html_url = manifest
         .html_url
         .as_deref()
@@ -790,71 +751,77 @@ pub fn check_for_updates(token: Option<&str>) -> Result<UpdateInfo, String> {
         .map(|u| u.to_string());
 
     let mut sha256sums_url: Option<String> = None;
-    let mut asset: Option<UpdateInfo> = None;
+    let mut portable: Option<UpdateInfo> = None;
+    let mut installer: Option<UpdateInfo> = None;
     for a in &manifest.assets {
         if !is_safe_asset_name(&a.name) {
             continue;
         }
-        let validated = if via_api {
-            match validate_api_url(&a.url) {
-                Ok(u) => u.to_string(),
-                Err(_) => continue,
-            }
-        } else {
-            match validate_asset_url(&a.browser_download_url, &manifest.tag_name, &a.name) {
-                Ok(u) => u.to_string(),
-                Err(_) => continue,
-            }
+        let Ok(validated) = validate_asset_url(&a.browser_download_url, &manifest.tag_name, &a.name)
+        else {
+            continue;
         };
         if a.name.eq_ignore_ascii_case("SHA256SUMS.txt") {
-            sha256sums_url = Some(validated);
-        } else if a.name.eq_ignore_ascii_case(ASSET_NAME) && a.size <= MAX_UPDATE_ASSET_BYTES {
-            let manifest_hash = a
-                .sha256
-                .as_deref()
-                .and_then(|s| normalize_sha256(s).ok())
-                .or_else(|| {
-                    a.digest
-                        .as_deref()
-                        .and_then(|d| d.strip_prefix("sha256:"))
-                        .and_then(|s| normalize_sha256(s).ok())
-                });
-            asset = Some(UpdateInfo {
-                current_version: current_ver.canonical_string(),
-                latest_version: latest_ver.canonical_string(),
-                tag_name: manifest.tag_name.clone(),
-                notes: manifest.body.clone().unwrap_or_default(),
-                html_url: html_url.clone(),
-                has_update: latest_ver > current_ver,
-                asset_name: a.name.clone(),
-                asset_size: a.size,
-                asset_sha256: manifest_hash,
-                asset_url: validated,
-                sha256sums_url: String::new(),
-                can_hot_swap: false,
-                writable_reason: None,
-                via_api,
-            });
+            sha256sums_url = Some(validated.to_string());
+            continue;
+        }
+        let Some(kind) = classify_asset_name(&a.name, &latest_ver.canonical_string()) else {
+            continue;
+        };
+        if a.size > MAX_UPDATE_ASSET_BYTES {
+            continue;
+        }
+        let info = UpdateInfo {
+            current_version: current_ver.canonical_string(),
+            latest_version: latest_ver.canonical_string(),
+            tag_name: manifest.tag_name.clone(),
+            notes: manifest.body.clone().unwrap_or_default(),
+            html_url: html_url.clone(),
+            has_update: latest_ver > current_ver,
+            asset_name: a.name.clone(),
+            asset_kind: kind,
+            asset_size: a.size,
+            asset_sha256: a.sha256.as_deref().and_then(|s| normalize_sha256(s).ok()),
+            asset_url: validated.to_string(),
+            sha256sums_url: String::new(),
+            can_hot_swap: false,
+            writable_reason: None,
+        };
+        match kind {
+            AssetKind::Portable => portable = Some(info),
+            AssetKind::Installer => installer = Some(info),
         }
     }
 
-    let mut info = asset.ok_or_else(|| {
+    let exe_path = current_exe_path().ok();
+    let installed = exe_path
+        .as_deref()
+        .map(|p| is_installed_path(p, &install_dirs()))
+        .unwrap_or(false);
+    let writable = exe_path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|dir| probe_dir_writable(dir))
+        .unwrap_or_else(|| Err("无法定位当前程序所在目录".to_string()));
+    let dir_writable = writable.is_ok();
+    let chosen = if prefer_installer(installed, dir_writable) {
+        installer.or(portable)
+    } else {
+        portable.or(installer)
+    };
+    let mut info = chosen.ok_or_else(|| {
         format!(
-            "最新版 {} 的发布资产中没有 {ASSET_NAME}，请到 GitHub 手动下载",
-            latest_ver.canonical_string()
+            "最新版 {} 的发布资产中没有 {ASSET_NAME} 或 {}，请到 GitHub 手动下载",
+            latest_ver.canonical_string(),
+            installer_asset_name(&latest_ver.canonical_string())
         )
     })?;
     info.sha256sums_url = sha256sums_url
         .ok_or_else(|| "最新版发布资产缺少 SHA256SUMS.txt，已拒绝自动更新".to_string())?;
     let _ = manifest.name;
-
-    match current_exe_path().and_then(|p| {
-        p.parent()
-            .ok_or_else(|| "无法定位当前程序所在目录".to_string())
-            .and_then(probe_dir_writable)
-    }) {
-        Ok(()) => info.can_hot_swap = true,
-        Err(reason) => info.writable_reason = Some(reason),
+    info.can_hot_swap = info.asset_kind == AssetKind::Portable && dir_writable;
+    if let Err(reason) = writable {
+        info.writable_reason = Some(reason);
     }
     Ok(info)
 }
@@ -864,6 +831,7 @@ pub fn check_for_updates(token: Option<&str>) -> Result<UpdateInfo, String> {
 #[derive(Debug, Clone)]
 pub struct StagedSession {
     pub id: String,
+    asset_kind: AssetKind,
     staged_path: PathBuf,
     target_version: ParsedVersion,
     sha256: String,
@@ -896,7 +864,6 @@ impl Default for UpdaterState {
 pub fn download_update(
     state: &UpdaterState,
     info: &UpdateInfo,
-    token: Option<&str>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<StagedSession, String> {
     if state
@@ -906,7 +873,7 @@ pub fn download_update(
     {
         return Err("正在下载更新，请稍候".to_string());
     }
-    let result = download_update_inner(state, info, token, &mut progress);
+    let result = download_update_inner(state, info, &mut progress);
     state.downloading.store(false, Ordering::SeqCst);
     result
 }
@@ -914,64 +881,58 @@ pub fn download_update(
 fn download_update_inner(
     state: &UpdaterState,
     info: &UpdateInfo,
-    token: Option<&str>,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<StagedSession, String> {
     let target_ver = ParsedVersion::parse_tag(&info.tag_name)?;
     if target_ver <= current_version() {
         return Err("禁止降级或同版本更新".to_string());
     }
-    // 重新校验 URL 绑定，不信任界面层传入的字符串
-    if info.via_api {
-        if token.map(|t| t.trim().is_empty()).unwrap_or(true) {
-            return Err("私有仓更新下载需要只读令牌".to_string());
-        }
-        validate_api_url(&info.asset_url)?;
-        validate_api_url(&info.sha256sums_url)?;
-    } else {
-        validate_asset_url(&info.asset_url, &info.tag_name, ASSET_NAME)?;
-        validate_asset_url(&info.sha256sums_url, &info.tag_name, "SHA256SUMS.txt")?;
-    }
-    let accept = if info.via_api {
-        Some("application/octet-stream")
-    } else {
-        None
-    };
+    validate_asset_url(&info.asset_url, &info.tag_name, &info.asset_name)?;
+    validate_asset_url(&info.sha256sums_url, &info.tag_name, "SHA256SUMS.txt")?;
 
-    let sums_bytes = fetch_bytes_limited(&info.sha256sums_url, MAX_SHA256SUMS_BYTES, "SHA256SUMS.txt", token, accept)?;
+    let sums_bytes = fetch_bytes_limited(&info.sha256sums_url, MAX_SHA256SUMS_BYTES, "SHA256SUMS.txt")?;
     let sums_text = String::from_utf8(sums_bytes)
         .map_err(|_| "SHA256SUMS.txt 不是有效 UTF-8".to_string())?;
     let sums = parse_sha256sums(&sums_text);
     let expected_hash = sums
-        .get(ASSET_NAME)
+        .get(&info.asset_name)
         .cloned()
-        .ok_or_else(|| format!("SHA256SUMS.txt 中没有 {ASSET_NAME} 的校验值"))?;
+        .ok_or_else(|| format!("SHA256SUMS.txt 中没有 {} 的校验值", info.asset_name))?;
     if let Some(manifest_hash) = &info.asset_sha256 {
         if *manifest_hash != expected_hash {
             return Err("更新清单与 SHA256SUMS.txt 的校验值不一致，已拒绝".to_string());
         }
     }
 
-    let exe = current_exe_path()?;
-    let exe_dir = exe
-        .parent()
-        .ok_or_else(|| "无法定位当前程序所在目录".to_string())?
-        .to_path_buf();
-    probe_dir_writable(&exe_dir)?;
-
+    let staged_dir = match info.asset_kind {
+        AssetKind::Portable => {
+            let exe = current_exe_path()?;
+            let exe_dir = exe
+                .parent()
+                .ok_or_else(|| "无法定位当前程序所在目录".to_string())?
+                .to_path_buf();
+            probe_dir_writable(&exe_dir)?;
+            exe_dir
+        }
+        AssetKind::Installer => std::env::temp_dir(),
+    };
     let seq = state.counter.fetch_add(1, Ordering::SeqCst);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let staged_path = exe_dir.join(format!(
-        "{UPDATE_TMP_PREFIX}{}-{seq}-{stamp}.tmp",
+    let staged_ext = match info.asset_kind {
+        AssetKind::Portable => "tmp",
+        AssetKind::Installer => "exe",
+    };
+    let staged_path = staged_dir.join(format!(
+        "{UPDATE_TMP_PREFIX}{}-{seq}-{stamp}.{staged_ext}",
         std::process::id()
     ));
 
     let download_result = (|| -> Result<(String, u64), String> {
         let agent = build_agent();
-        let mut resp = http_get_following(&agent, &info.asset_url, "更新包", token, accept)?;
+        let mut resp = http_get_following(&agent, &info.asset_url, "更新包")?;
         let total = resp.body_mut().content_length().unwrap_or(info.asset_size);
         if total > MAX_UPDATE_ASSET_BYTES {
             return Err("更新包超出大小上限".to_string());
@@ -1025,6 +986,7 @@ fn download_update_inner(
 
     let session = StagedSession {
         id: format!("{}-{seq}-{stamp}", std::process::id()),
+        asset_kind: info.asset_kind,
         staged_path,
         target_version: target_ver,
         sha256: actual_hash,
@@ -1080,6 +1042,15 @@ pub fn apply_update_and_restart(state: &UpdaterState, session_id: &str) -> Resul
         return Err("更新文件校验未通过（可能已被外部改动），请重新下载".to_string());
     }
     verify_pe_file_and_version(&staged_path, session.target_version)?;
+
+    if session.asset_kind == AssetKind::Installer {
+        Command::new(&staged_path)
+            .arg("/S")
+            .spawn()
+            .map_err(|e| format!("启动安装包失败: {e}"))?;
+        clear_session(state);
+        std::process::exit(0);
+    }
 
     let current_exe = current_exe_path()?;
     let exe_dir = current_exe
@@ -1164,12 +1135,15 @@ fn cleanup_update_leftovers() {
     if old_exe.exists() {
         let _ = fs::remove_file(&old_exe);
     }
-    if let Some(dir) = exe.parent() {
-        if let Ok(entries) = fs::read_dir(dir) {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe.parent() { dirs.push(dir.to_path_buf()); }
+    dirs.push(std::env::temp_dir());
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let name_str = name.to_string_lossy();
-                if name_str.starts_with(UPDATE_TMP_PREFIX) && name_str.ends_with(".tmp") {
+                if name_str.starts_with(UPDATE_TMP_PREFIX) && (name_str.ends_with(".tmp") || name_str.ends_with(".exe")) {
                     let _ = fs::remove_file(entry.path());
                 }
             }
@@ -1265,22 +1239,6 @@ mod tests {
         .is_err());
     }
 
-    #[test]
-    fn api_url_whitelist() {
-        assert!(validate_api_url(UPDATE_API_LATEST_URL).is_ok());
-        assert!(validate_api_url(
-            "https://api.github.com/repos/qianxiaer/password-vault-app/releases/assets/123"
-        )
-        .is_ok());
-        assert!(validate_api_url(
-            "https://api.github.com/repos/qianxiaer/other/releases/latest"
-        )
-        .is_err());
-        assert!(validate_api_url(
-            "https://api.github.com/repos/qianxiaer/password-vault-app/releases/latest?x=1"
-        )
-        .is_err());
-    }
 
     #[test]
     fn sha256sums_parse() {
@@ -1289,6 +1247,18 @@ mod tests {
         let map = parse_sha256sums(&content);
         assert_eq!(map.get("password-vault-app.exe"), Some(&hash));
         assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn asset_kind_classification() {
+        assert_eq!(classify_asset_name("PasswordVault.exe", "1.0.0"), Some(AssetKind::Portable));
+        assert_eq!(classify_asset_name("PasswordVault_1.0.0_x64-setup.exe", "1.0.0"), Some(AssetKind::Installer));
+        assert_eq!(classify_asset_name("PasswordVault_0.9.0_x64-setup.exe", "1.0.0"), None);
+        assert!(prefer_installer(true, true));
+        assert!(!prefer_installer(false, true));
+        let dirs = vec![PathBuf::from(r"C:\Users\u\AppData\Local\Programs")];
+        assert!(is_installed_path(Path::new(r"C:\Users\u\AppData\Local\Programs\PasswordVault\PasswordVault.exe"), &dirs));
+        assert!(!is_installed_path(Path::new(r"D:\Tools\PasswordVault.exe"), &dirs));
     }
 
     #[test]

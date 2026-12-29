@@ -22,7 +22,7 @@ interface AuditReport { total: number; problems: AuditProblem[]; weak: number; r
 interface UpdateInfo {
   current_version: string; latest_version: string; tag_name: string; notes: string;
   html_url: string | null; has_update: boolean; asset_size: number;
-  can_hot_swap: boolean; writable_reason: string | null; via_api: boolean;
+  can_hot_swap: boolean; writable_reason: string | null; asset_kind: string;
 }
 
 const initialized = ref(false);
@@ -63,8 +63,6 @@ const updateInfo = ref<UpdateInfo | null>(null);
 const updateBusy = ref("");
 const updateError = ref("");
 const downloadProgress = ref<{ done: number; total: number } | null>(null);
-const tokenInput = ref("");
-const hasToken = ref(false);
 
 const searchInput = ref<HTMLInputElement | null>(null);
 let searchTimer: number | undefined;
@@ -368,16 +366,6 @@ async function restore() {
 async function openUpdate() {
   modal.value = "update";
   updateError.value = "";
-  hasToken.value = await invoke<boolean>("update_token_status");
-}
-
-async function saveToken() {
-  try {
-    await invoke("set_update_token", { token: tokenInput.value });
-    tokenInput.value = "";
-    hasToken.value = await invoke<boolean>("update_token_status");
-    showToast(hasToken.value ? "✓ 更新令牌已存入系统凭据管理器" : "✓ 更新令牌已清除");
-  } catch (e) { updateError.value = String(e); }
 }
 
 async function checkUpdate() {
@@ -716,22 +704,16 @@ function issueLabel(issue: string) {
       <div class="dialog wide">
         <h3>检查更新（当前 v{{ version }}）</h3>
         <p class="muted">
-          更新源：GitHub Releases（qianxiaer/password-vault-app）。仓库为私有时匿名检查不可用，
-          需要填一个只读令牌（fine-grained PAT，仅授权本仓 Contents: Read），
-          令牌存系统凭据管理器，不落盘明文；仓库改公开后可清空令牌匿名更新。
+          更新源：GitHub Releases（qianxiaer/password-vault-app），匿名检查，无需令牌。
+          便携版走热替换，安装版走静默安装，下载后均校验 SHA-256 与版本号。
         </p>
-        <label>更新令牌 {{ hasToken ? "（已配置，留空保存则清除）" : "（未配置）" }}</label>
-        <div class="row">
-          <input v-model="tokenInput" type="password" class="grow" placeholder="github_pat_…" autocomplete="off" />
-          <button class="btn" @click="saveToken">保存令牌</button>
-        </div>
         <div class="row">
           <button class="btn primary" :disabled="!!updateBusy" @click="checkUpdate">
             {{ updateBusy === "check" ? "检查中…" : "检查更新" }}
           </button>
           <button
             v-if="updateInfo?.has_update" class="btn primary"
-            :disabled="!!updateBusy || !updateInfo.can_hot_swap"
+            :disabled="!!updateBusy || (updateInfo.asset_kind === 'portable' && !updateInfo.can_hot_swap)"
             @click="downloadAndRestart"
           >
             {{ updateBusy === "download" ? "下载中…" : updateBusy === "apply" ? "重启中…" : `一键更新到 v${updateInfo.latest_version} 并重启` }}
@@ -744,10 +726,10 @@ function issueLabel(issue: string) {
         <template v-if="updateInfo">
           <p v-if="updateInfo.has_update">
             发现新版本 <strong>v{{ updateInfo.latest_version }}</strong>
-            （{{ (updateInfo.asset_size / 1048576).toFixed(1) }} MB{{ updateInfo.via_api ? "，令牌模式" : "" }}）
+            （{{ (updateInfo.asset_size / 1048576).toFixed(1) }} MB，{{ updateInfo.asset_kind === "installer" ? "安装包" : "便携版" }}）
           </p>
           <p v-else>已是最新版本 v{{ updateInfo.latest_version }}。</p>
-          <p v-if="updateInfo.has_update && !updateInfo.can_hot_swap" class="warn">
+          <p v-if="updateInfo.has_update && updateInfo.asset_kind === 'portable' && !updateInfo.can_hot_swap" class="warn">
             {{ updateInfo.writable_reason }}
           </p>
           <pre v-if="updateInfo.notes" class="notes-box">{{ updateInfo.notes }}</pre>
