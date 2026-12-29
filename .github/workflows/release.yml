@@ -112,6 +112,7 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: tauri-app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
 
       - name: 构建 Windows 绿色单文件与 NSIS 安装包
