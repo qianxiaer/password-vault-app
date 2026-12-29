@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        working-directory: tauri-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: 前端类型检查与构建
+        run: |
+          npm ci --no-audit --no-fund
+          npm run gen-icons
+          npm run build
+
+  rust:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        working-directory: tauri-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 生成图标与前端产物（Tauri 编译需要 dist）
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run gen-icons
+          npm run build
+      - name: Rust 检查与单元测试
+        run: |
+          cargo test --manifest-path crates/vault-core/Cargo.toml
+          cargo check --manifest-path src-tauri/Cargo.toml

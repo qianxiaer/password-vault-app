@@ -1,0 +1,300 @@
+name: Release
+
+# 推送 v* Tag 触发 GitHub Release 发版；workflow_dispatch 仅允许幂等重跑
+# 当前最新版本，禁止重跑旧 Tag 把 latest 降级（见下方版本守卫）。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要幂等重跑发版的已有 Tag（如 v0.1.5），不得低于现有最新 Release"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tauri-app
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: "1"
+    steps:
+      - name: 解析并校验 Tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Tag 格式非法: ${RELEASE_TAG}（期望 ^vX.Y.Z 或 ^vX.Y.Z.W）" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "${GITHUB_ENV}"
+          echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "${GITHUB_ENV}"
+
+      - name: 禁止重跑旧 Tag 降级 latest（fail-closed）
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          LATEST_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>.latest-err.txt)"
+          GH_STATUS=$?
+          set -e
+          if [[ ${GH_STATUS} -ne 0 ]]; then
+            if grep -qiE '404|Not Found' .latest-err.txt; then
+              LATEST_TAG=""
+              echo "尚无现有 Release，按首发处理"
+            else
+              echo "::error::查询现有最新 Release 失败，已中止发版（fail-closed）" >&2
+              cat .latest-err.txt >&2
+              exit 1
+            fi
+          elif [[ -z "${LATEST_TAG}" ]]; then
+            echo "::error::查询现有最新 Release 返回空结果，已中止发版（fail-closed）" >&2
+            exit 1
+          fi
+          export LATEST_TAG
+          echo "现有最新 Release: ${LATEST_TAG:-<无>}，本次: ${RELEASE_TAG}"
+          if [[ -n "${LATEST_TAG}" ]]; then
+            if [[ ! "${LATEST_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::现有最新 Release Tag 格式非法: ${LATEST_TAG}，已中止发版" >&2
+              exit 1
+            fi
+            python3 - <<'PY'
+          import os, sys
+          def parse(t):
+              parts = [int(x) for x in t.lstrip("v").split(".")]
+              return tuple((parts + [0, 0, 0, 0])[:4])
+          cur, latest = parse(os.environ["RELEASE_TAG"]), parse(os.environ["LATEST_TAG"])
+          if cur < latest:
+              print(f"::error::禁止降级发版：{os.environ['RELEASE_TAG']} 低于现有最新 {os.environ['LATEST_TAG']}", file=sys.stderr)
+              sys.exit(1)
+          PY
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: 校验版本文件一致性
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, sys
+          expected = os.environ["RELEASE_VERSION"]
+          pkg = json.load(open("package.json", encoding="utf-8"))["version"]
+          tauri = json.load(open("src-tauri/tauri.conf.json", encoding="utf-8"))["version"]
+          cargo_txt = open("src-tauri/Cargo.toml", encoding="utf-8").read()
+          m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', cargo_txt)
+          cargo = m.group(1) if m else ""
+          lock_txt = open("src-tauri/Cargo.lock", encoding="utf-8").read()
+          m = re.search(r'(?ms)^\[\[package\]\]\s*\nname = "password-vault"\s*\nversion = "([^"]+)"', lock_txt)
+          lock = m.group(1) if m else ""
+          print(f"期望 {expected} | package.json={pkg} | tauri.conf.json={tauri} | Cargo.toml={cargo} | Cargo.lock={lock}")
+          if not (pkg == tauri == cargo == lock == expected):
+              print("版本不一致，已中止发版！", file=sys.stderr); sys.exit(1)
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: 构建 Windows 绿色单文件与 NSIS 安装包
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 构建前清空历史 bundle，避免残留旧安装包被误捡（v0.1.3 串包教训）
+          rm -rf src-tauri/target/release/bundle
+          npm ci --no-audit --no-fund
+          npm run gen-icons
+          npx tauri build --bundles nsis
+
+      - name: 精确收集产物、校验 PE 版本、生成 SHA256SUMS 与 latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf release-out && mkdir -p release-out
+          BIN_DIR="src-tauri/target/release"
+          cp -f "${BIN_DIR}/password-vault.exe" release-out/PasswordVault.exe
+          SETUP_NAME="PasswordVault_${RELEASE_VERSION}_x64-setup.exe"
+          SETUP_SRC="${BIN_DIR}/bundle/nsis/${SETUP_NAME}"
+          if [[ ! -f "${SETUP_SRC}" ]]; then
+            echo "::error::未找到当前版本安装包（精确匹配）: ${SETUP_SRC}" >&2
+            ls -la "${BIN_DIR}/bundle/nsis" 2>/dev/null || true
+            exit 1
+          fi
+          cp -f "${SETUP_SRC}" "release-out/${SETUP_NAME}"
+          echo "SETUP_NAME=${SETUP_NAME}" >> "${GITHUB_ENV}"
+
+          python3 - <<'PY'
+          import hashlib, json, os, re, struct, sys
+          from datetime import datetime, timezone
+
+          version, tag = os.environ["RELEASE_VERSION"], os.environ["RELEASE_TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          parts = [int(x) for x in version.split(".")]
+          expected = tuple((parts + [0, 0, 0, 0])[:4])
+
+          def pe_version(path):
+              data = open(path, "rb").read()
+              if len(data) < 64 or data[:2] != b"MZ":
+                  raise ValueError(f"{path}: 缺少 MZ 头")
+              pe = struct.unpack_from("<I", data, 0x3C)[0]
+              if data[pe:pe+4] != b"PE\0\0":
+                  raise ValueError(f"{path}: 缺少 PE 签名")
+              machine = struct.unpack_from("<H", data, pe + 4)[0]
+              if machine not in (0x8664, 0x014C):
+                  raise ValueError(f"{path}: 非法架构 0x{machine:04x}")
+              num_sec = struct.unpack_from("<H", data, pe + 6)[0]
+              opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+              opt = pe + 24
+              magic = struct.unpack_from("<H", data, opt)[0]
+              dd = opt + (112 if magic == 0x20B else 96)
+              rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd + 16)
+              if not rsrc_rva or not rsrc_size:
+                  raise ValueError(f"{path}: 缺少资源表")
+              secs = []
+              for i in range(num_sec):
+                  o = opt + opt_size + i * 40
+                  vsize, vaddr, rsize, roff = struct.unpack_from("<IIII", data, o + 8)
+                  secs.append((vaddr, vsize, roff, rsize))
+              def rva2off(rva):
+                  for vaddr, vsize, roff, rsize in secs:
+                      if vaddr <= rva < vaddr + max(vsize, rsize) and rva - vaddr < rsize:
+                          return roff + (rva - vaddr)
+                  raise ValueError("无法映射 RVA")
+              base = rva2off(rsrc_rva)
+              def entries(rel):
+                  named, ids = struct.unpack_from("<HH", data, base + rel + 12)
+                  return [struct.unpack_from("<II", data, base + rel + 16 + i * 8) for i in range(named + ids)]
+              ver_sub = next((o & 0x7FFFFFFF for nid, o in entries(0) if nid == 16 and o & 0x80000000), None)
+              lang_sub = next((o & 0x7FFFFFFF for _, o in entries(ver_sub) if o & 0x80000000), None) if ver_sub is not None else None
+              de = next((o for _, o in entries(lang_sub) if not o & 0x80000000), None) if lang_sub is not None else None
+              if de is None:
+                  raise ValueError(f"{path}: 缺少 RT_VERSION")
+              ver_rva, ver_len = struct.unpack_from("<II", data, base + de)
+              blob = data[rva2off(ver_rva):rva2off(ver_rva) + ver_len]
+              for pos in range(0, len(blob) - 52, 4):
+                  if struct.unpack_from("<I", blob, pos)[0] == 0xFEEF04BD:
+                      ms, ls = struct.unpack_from("<II", blob, pos + 8)
+                      return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+              raise ValueError(f"{path}: 未找到 VS_FIXEDFILEINFO")
+
+          setup = f"PasswordVault_{version}_x64-setup.exe"
+          for name in ["PasswordVault.exe", setup]:
+              found = pe_version(f"release-out/{name}")
+              print(f"PE 版本校验 {name}: 嵌入={found} 期望={expected}")
+              if found != expected:
+                  print(f"::error::{name} PE 版本不匹配 {found} != {expected}", file=sys.stderr); sys.exit(1)
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          with open("release-out/SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as f:
+              for name in ["PasswordVault.exe", setup]:
+                  f.write(f"{sha256(f'release-out/{name}')}  {name}\n")
+
+          notes = f"PasswordVault {tag} 正式发布。\n"
+          if os.path.isfile("../CHANGELOG.md"):
+              text = open("../CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"(?ms)^##\s+v?{re.escape(version)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", text)
+              if m and m.group(1).strip():
+                  notes = m.group(1).strip() + "\n"
+          open(".release-notes.md", "w", encoding="utf-8", newline="\n").write(notes)
+
+          assets = []
+          for name in [setup, "SHA256SUMS.txt", "PasswordVault.exe"]:
+              path = f"release-out/{name}"
+              assets.append({
+                  "name": name,
+                  "size": os.path.getsize(path),
+                  "sha256": sha256(path),
+                  "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+              })
+          manifest = {
+              "tag_name": tag,
+              "name": f"PasswordVault {tag}",
+              "body": notes.strip(),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "draft": False,
+              "prerelease": False,
+              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+          }
+          with open("release-out/latest.json", "w", encoding="utf-8", newline="\n") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+          cat release-out/SHA256SUMS.txt
+          ls -la release-out
+
+      - name: 发布 GitHub Release（幂等，资产覆盖同名，fail-closed）
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          gh release view "${RELEASE_TAG}" >/dev/null 2>.release-err.txt
+          VIEW_STATUS=$?
+          set -e
+          if [[ ${VIEW_STATUS} -eq 0 ]]; then
+            gh release edit "${RELEASE_TAG}" --title "PasswordVault ${RELEASE_TAG}" --notes-file .release-notes.md --latest
+          elif grep -qiE 'not found|404' .release-err.txt; then
+            gh release create "${RELEASE_TAG}" --title "PasswordVault ${RELEASE_TAG}" --notes-file .release-notes.md --latest --verify-tag
+          else
+            echo "::error::查询 Release 失败，已中止发布（fail-closed）" >&2
+            cat .release-err.txt >&2
+            exit 1
+          fi
+          gh release upload "${RELEASE_TAG}" \
+            release-out/PasswordVault.exe \
+            "release-out/${SETUP_NAME}" \
+            release-out/SHA256SUMS.txt \
+            release-out/latest.json \
+            --clobber
+
+      - name: 匿名自检 latest.json 入口
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          ok=""
+          for i in $(seq 1 12); do
+            if curl -fsSL -H 'Cache-Control: no-store' "${URL}" -o .latest-check.json; then ok=1; break; fi
+            echo "自检第 ${i} 次未拉到 latest.json，10 秒后重试"
+            sleep 10
+          done
+          if [[ -z "${ok}" ]]; then
+            echo "::error::匿名自检 latest.json 12 次均失败" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys
+          data = json.load(open(".latest-check.json", encoding="utf-8"))
+          tag = os.environ["RELEASE_TAG"]
+          setup = os.environ["SETUP_NAME"]
+          names = [a.get("name") for a in data.get("assets") or []]
+          print(f"latest.json tag={data.get('tag_name')} assets={names}")
+          required = {"PasswordVault.exe", setup, "SHA256SUMS.txt"}
+          if data.get("tag_name") != tag or not required.issubset(set(names)):
+              print("latest.json 自检失败", file=sys.stderr); sys.exit(1)
+          PY
