@@ -1,0 +1,569 @@
+/* ==========================================================================
+   Password Vault Base Styles, Components & Native <dialog>
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--bg-detail);
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* 通用排版辅助 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.subtle {
+  color: var(--text-tertiary);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 键帽提示 */
+kbd.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   现代细滚动条（Modern Web Guidance 标准 + WebKit 降级）
+   ========================================================================== */
+.scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroll-area {
+    scrollbar-width: auto;
+  }
+
+  .scroll-area::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scroll-area::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  .scroll-area::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  .scroll-area::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+}
+
+/* ==========================================================================
+   表单输入控件
+   ========================================================================== */
+.pv-field-label {
+  display: block;
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.pv-field-label:first-child {
+  margin-top: 0;
+}
+
+.pv-input,
+.pv-select,
+.pv-textarea {
+  width: 100%;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.pv-input::placeholder,
+.pv-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.pv-input:focus,
+.pv-select:focus,
+.pv-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.pv-textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.pv-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.pv-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+
+/* 密码分色展示 */
+.pwd-colored {
+  font-family: var(--font-mono);
+  letter-spacing: 0.03em;
+  word-break: break-all;
+  user-select: text;
+}
+.pwd-colored .ch-letter { color: var(--pwd-letter); }
+.pwd-colored .ch-digit { color: var(--pwd-digit); font-weight: 600; }
+.pwd-colored .ch-symbol { color: var(--pwd-symbol); font-weight: 600; }
+
+/* 密码强度条 */
+.strength-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.strength-track {
+  flex: 1;
+  height: 5px;
+  background: var(--bg-surface-elevated);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.strength-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width var(--dur-normal) var(--ease-out), background-color var(--dur-normal) var(--ease-out);
+}
+
+.strength-label {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   按钮系统
+   ========================================================================== */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 80ms var(--ease-out);
+}
+
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--bg-surface);
+  }
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: var(--radius-xs);
+}
+
+.btn-lg {
+  width: 100%;
+  height: 40px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+@media (hover: hover) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+@media (hover: hover) {
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-surface-elevated);
+    border-color: transparent;
+    color: var(--text-primary);
+  }
+}
+
+.btn-subtle {
+  background: transparent;
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+@media (hover: hover) {
+  .btn-subtle:hover:not(:disabled) {
+    background: var(--bg-surface-elevated);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+@media (hover: hover) {
+  .btn-danger-ghost:hover:not(:disabled) {
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+    color: var(--danger);
+  }
+}
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+@media (hover: hover) {
+  .btn-danger:hover:not(:disabled) {
+    filter: brightness(1.08);
+    background: var(--danger);
+    border-color: var(--danger);
+  }
+}
+
+.btn-success-state {
+  color: var(--success) !important;
+  border-color: var(--success-border) !important;
+  background: var(--success-soft) !important;
+}
+
+.btn-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+}
+
+/* ==========================================================================
+   多色 Squircle 头像
+   ========================================================================== */
+.squircle-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-weight: 700;
+  background: var(--av-bg);
+  color: var(--av-fg);
+  border: 1px solid var(--av-bd);
+}
+
+.squircle-avatar.sm {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.squircle-avatar.lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  font-size: 19px;
+}
+
+/* ==========================================================================
+   原生 <dialog> 统一样式（绝不对未打开 dialog 设 display）
+   ========================================================================== */
+dialog.pv-dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-dialog);
+  width: min(480px, 92vw);
+  max-height: min(88vh, 680px);
+  overflow: hidden;
+}
+
+dialog.pv-dialog.wide {
+  width: min(640px, 94vw);
+}
+
+dialog.pv-dialog.compact {
+  width: min(420px, 92vw);
+}
+
+dialog.pv-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.pv-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.pv-dialog::backdrop {
+  background: var(--backdrop-bg);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.pv-dialog[open] {
+    animation: pv-dialog-in 160ms var(--ease-out);
+  }
+}
+
+@keyframes pv-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dialog-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-detail);
+  flex: none;
+}
+
+/* ==========================================================================
+   提示横幅与错误文本
+   ========================================================================== */
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin-top: 12px;
+}
+
+.banner.warn {
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+}
+
+.banner.danger {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+}
+
+.banner.info {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+}
+
+.banner-icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* ==========================================================================
+   Toast 轻提示
+   ========================================================================== */
+.pv-toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-toast);
+  font-size: 13px;
+  font-weight: 500;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.pv-toast .toast-icon {
+  color: var(--success);
+}
+
+.pv-toast.is-error .toast-icon {
+  color: var(--danger);
+}
+
+/* ==========================================================================
+   Windows 高对比度模式兼容 (Forced Colors Mode)
+   ========================================================================== */
+@media (forced-colors: active) {
+  .btn,
+  .pv-input,
+  .pv-select,
+  .pv-textarea,
+  dialog.pv-dialog,
+  .pv-toast {
+    border: 1px solid CanvasText;
+  }
+
+  .btn-primary,
+  .nav-item.active,
+  .item-row.selected {
+    outline: 2px solid Highlight;
+  }
+}

@@ -3,95 +3,233 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  AuditReport,
+  Category,
+  ConfirmDialogState,
+  Counts,
+  GeneratorPrefs,
+  ItemDetail as ItemDetailType,
+  ItemFormInput,
+  ItemSummary,
+  Strength,
+  ThemeMode,
+  UpdateInfo,
+} from "./types";
+import { isTauriEnv } from "./utils/windowBridge";
+import AuditModal from "./components/AuditModal.vue";
+import CategoriesModal from "./components/CategoriesModal.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
+import GeneratorModal from "./components/GeneratorModal.vue";
+import ItemDetail from "./components/ItemDetail.vue";
+import ItemList from "./components/ItemList.vue";
+import ItemModal from "./components/ItemModal.vue";
+import LockScreen from "./components/LockScreen.vue";
+import Sidebar from "./components/Sidebar.vue";
+import TitleBar from "./components/TitleBar.vue";
+import UpdateModal from "./components/UpdateModal.vue";
+import VaultIcon from "./components/VaultIcon.vue";
 
-interface Category { id: string; name: string; sort_order: number; item_count: number }
-interface Counts { total: number; favorites: number; uncategorized: number }
-interface ItemSummary {
-  id: string; title: string; category_id: string | null; category_name: string | null;
-  url: string; account: string; is_favorite: boolean; updated_at: string;
+function loadTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem("pv-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    /* ignore */
+  }
+  return "dark";
 }
-interface ItemDetail extends ItemSummary {
-  password: string; notes: string; created_at: string;
+
+const theme = ref<ThemeMode>(loadTheme());
+
+function applyTheme(mode: ThemeMode) {
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.style.colorScheme = mode;
 }
-interface Strength { score: number; label: string; color: string }
-interface AuditProblem {
-  id: string; title: string; category_name: string | null;
-  score: number; label: string; issues: string[]; reuse_count: number | null;
-}
-interface AuditReport { total: number; problems: AuditProblem[]; weak: number; reused: number; empty: number }
-interface UpdateInfo {
-  current_version: string; latest_version: string; tag_name: string; notes: string;
-  html_url: string | null; has_update: boolean; asset_size: number;
-  can_hot_swap: boolean; writable_reason: string | null; asset_kind: string;
+
+function toggleTheme() {
+  theme.value = theme.value === "dark" ? "light" : "dark";
+  applyTheme(theme.value);
+  try {
+    localStorage.setItem("pv-theme", theme.value);
+  } catch {
+    /* ignore */
+  }
 }
 
 const initialized = ref(false);
 const unlocked = ref(false);
-const version = ref("");
+const version = ref("1.0.1");
 const masterInput = ref("");
 const masterConfirm = ref("");
 const masterError = ref("");
 const masterStrength = ref<Strength | null>(null);
-const showMaster = ref(false);
+const unlockBusy = ref(false);
 
 const categories = ref<Category[]>([]);
 const counts = ref<Counts>({ total: 0, favorites: 0, uncategorized: 0 });
 const auditCount = ref(0);
-const nav = ref<string>("__all__"); // __all__ | __favorites__ | __uncategorized__ | category id
+const nav = ref<string>("__all__");
 const keyword = ref("");
 const items = ref<ItemSummary[]>([]);
-const selected = ref<ItemDetail | null>(null);
+const selected = ref<ItemDetailType | null>(null);
+const selectedStrength = ref<Strength | null>(null);
 const pwdVisible = ref(false);
 let pwdHideTimer: number | undefined;
-const toast = ref("");
+
+const toast = ref<{ text: string; isError: boolean } | null>(null);
 let toastTimer: number | undefined;
 
 const modal = ref<"" | "item" | "generator" | "categories" | "audit" | "update">("");
 const editingId = ref<string | null>(null);
-const form = ref({ title: "", category_id: "" as string, url: "", account: "", password: "", notes: "", is_favorite: false });
+const itemFormInit = ref<ItemFormInput>({
+  title: "",
+  category_id: "",
+  url: "",
+  account: "",
+  password: "",
+  notes: "",
+  is_favorite: false,
+});
 const formStrength = ref<Strength | null>(null);
-const showFormPwd = ref(false);
+const itemModalRef = ref<InstanceType<typeof ItemModal> | null>(null);
+const itemListRef = ref<InstanceType<typeof ItemList> | null>(null);
 
-const gen = ref(loadGenPrefs());
+const gen = ref<GeneratorPrefs>(loadGenPrefs());
 const generated = ref("");
 const genStrength = ref<Strength | null>(null);
 
 const auditReport = ref<AuditReport | null>(null);
-const auditFilter = ref<string>("");
 
 const updateInfo = ref<UpdateInfo | null>(null);
 const updateBusy = ref("");
 const updateError = ref("");
 const downloadProgress = ref<{ done: number; total: number } | null>(null);
 
-const searchInput = ref<HTMLInputElement | null>(null);
+const confirmState = ref<ConfirmDialogState>({
+  open: false,
+  mode: "confirm",
+  title: "",
+  message: "",
+  confirmText: "确定",
+  cancelText: "取消",
+  inputValue: "",
+});
+let confirmResolver: ((value: boolean | string | null) => void) | null = null;
+
 let searchTimer: number | undefined;
 let idleTimer: number | undefined;
 let lastActivity = 0;
 
-function loadGenPrefs() {
+function loadGenPrefs(): GeneratorPrefs {
   try {
     const raw = localStorage.getItem("generator-prefs");
-    if (raw) return { length: 16, use_upper: true, use_lower: true, use_digits: true, use_symbols: false, exclude_ambiguous: false, ...JSON.parse(raw) };
-  } catch { /* ignore */ }
-  return { length: 16, use_upper: true, use_lower: true, use_digits: true, use_symbols: false, exclude_ambiguous: false };
+    if (raw) {
+      return {
+        length: 16,
+        use_upper: true,
+        use_lower: true,
+        use_digits: true,
+        use_symbols: false,
+        exclude_ambiguous: false,
+        ...JSON.parse(raw),
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return {
+    length: 16,
+    use_upper: true,
+    use_lower: true,
+    use_digits: true,
+    use_symbols: false,
+    exclude_ambiguous: false,
+  };
 }
 
-function showToast(msg: string) {
-  toast.value = msg;
+function showToast(text: string, isError = false) {
+  toast.value = { text, isError };
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (toast.value = ""), 2600);
+  toastTimer = window.setTimeout(() => {
+    toast.value = null;
+  }, 2600);
+}
+
+function openDialogPromise<T extends boolean | string | null>(
+  opts: Partial<ConfirmDialogState> & { mode: ConfirmDialogState["mode"]; title: string; message: string }
+): Promise<T> {
+  return new Promise((resolve) => {
+    confirmResolver = (res) => resolve(res as T);
+    confirmState.value = {
+      open: true,
+      mode: opts.mode,
+      title: opts.title,
+      message: opts.message,
+      detail: opts.detail,
+      confirmText: opts.confirmText ?? "确定",
+      cancelText: opts.cancelText ?? "取消",
+      danger: opts.danger ?? false,
+      tone: opts.tone ?? (opts.danger ? "danger" : "info"),
+      inputValue: opts.inputValue ?? "",
+      inputPlaceholder: opts.inputPlaceholder,
+    };
+  });
+}
+
+function resolveConfirmDialog(result: boolean | string | null) {
+  confirmState.value.open = false;
+  const resolver = confirmResolver;
+  confirmResolver = null;
+  resolver?.(result);
+}
+
+function askConfirm(opts: {
+  title: string;
+  message: string;
+  detail?: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+  tone?: ConfirmDialogState["tone"];
+}): Promise<boolean> {
+  return openDialogPromise<boolean>({ mode: "confirm", ...opts });
+}
+
+async function showAlert(opts: {
+  title: string;
+  message: string;
+  detail?: string;
+  tone?: ConfirmDialogState["tone"];
+}): Promise<void> {
+  await openDialogPromise<boolean>({ mode: "alert", confirmText: "知道了", ...opts });
+}
+
+function askPrompt(opts: {
+  title: string;
+  message: string;
+  inputValue?: string;
+  inputPlaceholder?: string;
+  confirmText?: string;
+}): Promise<string | null> {
+  return openDialogPromise<string | null>({ mode: "prompt", ...opts });
 }
 
 async function refreshStatus() {
-  const s = await invoke<{ initialized: boolean; unlocked: boolean; version: string }>("vault_status");
-  initialized.value = s.initialized;
-  unlocked.value = s.unlocked;
-  version.value = s.version;
+  if (!isTauriEnv()) return;
+  try {
+    const s = await invoke<{ initialized: boolean; unlocked: boolean; version: string }>("vault_status");
+    initialized.value = s.initialized;
+    unlocked.value = s.unlocked;
+    version.value = s.version;
+  } catch {
+    /* ignore in preview */
+  }
 }
 
 async function submitMaster() {
   masterError.value = "";
+  unlockBusy.value = true;
   try {
     if (!initialized.value) {
       if (masterInput.value !== masterConfirm.value) {
@@ -107,31 +245,52 @@ async function submitMaster() {
     await refreshStatus();
     await reloadAll();
     startIdleTimer();
-    showToast("✓ 保险箱已解锁");
+    showToast("保险箱已解锁");
   } catch (e) {
     masterError.value = String(e);
+  } finally {
+    unlockBusy.value = false;
   }
 }
 
 watch(masterInput, async (v) => {
-  masterStrength.value = v ? await invoke<Strength>("password_strength", { password: v }) : null;
+  if (!v || !isTauriEnv()) {
+    masterStrength.value = null;
+    return;
+  }
+  try {
+    masterStrength.value = await invoke<Strength>("password_strength", { password: v });
+  } catch {
+    masterStrength.value = null;
+  }
 });
 
 async function lockVault(auto = false) {
   hidePassword();
   selected.value = null;
+  selectedStrength.value = null;
   items.value = [];
   modal.value = "";
-  await invoke("lock");
+  if (confirmState.value.open) {
+    resolveConfirmDialog(null);
+  }
+  if (isTauriEnv()) {
+    await invoke("lock");
+  }
   await refreshStatus();
-  if (auto) masterError.value = "已因长时间无操作自动锁定，请重新输入主密码";
+  if (auto) {
+    masterError.value = "已因长时间无操作自动锁定，请重新输入主密码";
+  }
 }
 
 function startIdleTimer() {
   window.clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => {
     if (!unlocked.value) return;
-    if (modal.value) { startIdleTimer(); return; } // 编辑弹窗打开期间顺延
+    if (modal.value || confirmState.value.open) {
+      startIdleTimer();
+      return;
+    }
     void lockVault(true);
   }, 5 * 60 * 1000);
 }
@@ -157,17 +316,34 @@ async function reloadItems(preferredId?: string) {
   const favoriteOnly = nav.value === "__favorites__";
   const categoryId = favoriteOnly ? null : nav.value;
   items.value = await invoke<ItemSummary[]>("list_items", {
-    categoryId, favoriteOnly, keyword: keyword.value,
+    categoryId,
+    favoriteOnly,
+    keyword: keyword.value,
   });
   const target = preferredId ?? selected.value?.id;
   const found = items.value.find((i) => i.id === target) ?? items.value[0];
-  if (found) await selectItem(found.id);
-  else { selected.value = null; hidePassword(); }
+  if (found) {
+    await selectItem(found.id);
+  } else {
+    selected.value = null;
+    selectedStrength.value = null;
+    hidePassword();
+  }
 }
 
 async function selectItem(id: string) {
   hidePassword();
-  selected.value = await invoke<ItemDetail>("get_item", { id });
+  const detail = await invoke<ItemDetailType>("get_item", { id });
+  selected.value = detail;
+  if (detail.password) {
+    try {
+      selectedStrength.value = await invoke<Strength>("password_strength", { password: detail.password });
+    } catch {
+      selectedStrength.value = null;
+    }
+  } else {
+    selectedStrength.value = null;
+  }
 }
 
 function selectNav(value: string) {
@@ -186,7 +362,10 @@ function hidePassword() {
 }
 
 function togglePassword() {
-  if (pwdVisible.value) { hidePassword(); return; }
+  if (pwdVisible.value) {
+    hidePassword();
+    return;
+  }
   pwdVisible.value = true;
   window.clearTimeout(pwdHideTimer);
   pwdHideTimer = window.setTimeout(hidePassword, 30_000);
@@ -195,7 +374,7 @@ function togglePassword() {
 async function copySecret(text: string, label: string) {
   if (!text) return;
   await invoke("copy_secret", { text });
-  showToast(`✓ 已复制${label}，45 秒后自动清空剪贴板`);
+  showToast(`已复制${label}，45 秒后自动清空剪贴板`);
 }
 
 async function toggleFavorite() {
@@ -204,20 +383,37 @@ async function toggleFavorite() {
   await reloadAll(selected.value.id);
 }
 
+async function evaluateFormStrength(pwd: string) {
+  if (!pwd) {
+    formStrength.value = null;
+    return;
+  }
+  try {
+    formStrength.value = await invoke<Strength>("password_strength", { password: pwd });
+  } catch {
+    formStrength.value = null;
+  }
+}
+
 function openAdd() {
   editingId.value = null;
-  form.value = {
-    title: "", category_id: nav.value.startsWith("__") ? "" : nav.value,
-    url: "", account: "", password: "", notes: "", is_favorite: false,
+  itemFormInit.value = {
+    title: "",
+    category_id: nav.value.startsWith("__") ? "" : nav.value,
+    url: "",
+    account: "",
+    password: "",
+    notes: "",
+    is_favorite: false,
   };
-  showFormPwd.value = false;
+  formStrength.value = null;
   modal.value = "item";
 }
 
 function openEdit() {
   if (!selected.value) return;
   editingId.value = selected.value.id;
-  form.value = {
+  itemFormInit.value = {
     title: selected.value.title,
     category_id: selected.value.category_id ?? "",
     url: selected.value.url,
@@ -226,21 +422,17 @@ function openEdit() {
     notes: selected.value.notes,
     is_favorite: selected.value.is_favorite,
   };
-  showFormPwd.value = false;
+  void evaluateFormStrength(selected.value.password);
   modal.value = "item";
 }
 
-watch(() => form.value.password, async (v) => {
-  formStrength.value = v ? await invoke<Strength>("password_strength", { password: v }) : null;
-});
-
 async function quickGenerate() {
-  form.value.password = await invoke<string>("generate_password", { input: gen.value });
-  showFormPwd.value = true;
+  const pwd = await invoke<string>("generate_password", { input: gen.value });
+  itemModalRef.value?.setGeneratedPassword(pwd);
+  await evaluateFormStrength(pwd);
 }
 
-async function saveItem() {
-  const input = { ...form.value, category_id: form.value.category_id || null };
+async function saveItem(input: ItemFormInput) {
   try {
     let id: string;
     if (editingId.value) {
@@ -251,20 +443,29 @@ async function saveItem() {
     }
     modal.value = "";
     await reloadAll(id);
-    showToast("✓ 已保存");
+    showToast("条目已保存");
   } catch (e) {
-    showToast(String(e));
+    showToast(String(e), true);
   }
 }
 
 async function deleteItem() {
   if (!selected.value) return;
-  if (!window.confirm(`确定删除条目「${selected.value.title}」吗？此操作不可恢复。`)) return;
-  const title = selected.value.title;
-  await invoke("delete_item", { id: selected.value.id });
+  const target = selected.value;
+  const ok = await askConfirm({
+    title: "删除条目",
+    message: `确定删除条目「${target.title}」吗？此操作不可恢复。`,
+    confirmText: "确认删除",
+    cancelText: "保留",
+    danger: true,
+    tone: "danger",
+  });
+  if (!ok) return;
+  await invoke("delete_item", { id: target.id });
   selected.value = null;
+  selectedStrength.value = null;
   await reloadAll();
-  showToast(`✓ 已删除条目: ${title}`);
+  showToast(`已删除条目：${target.title}`);
 }
 
 async function openGenerator() {
@@ -275,20 +476,17 @@ async function openGenerator() {
 async function regenerate() {
   generated.value = await invoke<string>("generate_password", { input: gen.value });
   genStrength.value = await invoke<Strength>("password_strength", { password: generated.value });
-  localStorage.setItem("generator-prefs", JSON.stringify(gen.value));
+  try {
+    localStorage.setItem("generator-prefs", JSON.stringify(gen.value));
+  } catch {
+    /* ignore */
+  }
 }
 
 async function openAudit() {
   auditReport.value = await invoke<AuditReport>("audit");
-  auditFilter.value = "";
   modal.value = "audit";
 }
-
-const auditProblems = computed(() =>
-  (auditReport.value?.problems ?? []).filter(
-    (p) => !auditFilter.value || p.issues.includes(auditFilter.value)
-  )
-);
 
 async function jumpToItem(id: string) {
   modal.value = "";
@@ -297,27 +495,49 @@ async function jumpToItem(id: string) {
   await reloadItems(id);
 }
 
-const newCategoryName = ref("");
-async function addCategory() {
-  if (!newCategoryName.value.trim()) return;
+async function addCategory(name: string) {
   try {
-    await invoke("add_category", { name: newCategoryName.value });
-    newCategoryName.value = "";
+    await invoke("add_category", { name });
     await reloadAll(selected.value?.id);
-  } catch (e) { showToast(String(e)); }
+  } catch (e) {
+    showToast(String(e), true);
+  }
 }
 
-async function renameCategory(cat: Category) {
-  const name = window.prompt("重命名分类", cat.name);
-  if (!name || name === cat.name) return;
+async function renameCategoryInline(cat: Category, newName: string) {
   try {
-    await invoke("rename_category", { id: cat.id, name });
+    await invoke("rename_category", { id: cat.id, name: newName });
     await reloadAll(selected.value?.id);
-  } catch (e) { showToast(String(e)); }
+    showToast("分类已重命名");
+  } catch (e) {
+    showToast(String(e), true);
+  }
+}
+
+async function promptRenameCategory(cat: Category) {
+  const res = await askPrompt({
+    title: "重命名分类",
+    message: `请输入「${cat.name}」的新名称：`,
+    inputValue: cat.name,
+    inputPlaceholder: "分类名称",
+    confirmText: "保存名称",
+  });
+  if (!res) return;
+  const trimmed = res.trim();
+  if (!trimmed || trimmed === cat.name) return;
+  await renameCategoryInline(cat, trimmed);
 }
 
 async function deleteCategory(cat: Category) {
-  if (!window.confirm(`删除分类「${cat.name}」？其中条目将移至未分类，不会丢失。`)) return;
+  const ok = await askConfirm({
+    title: "删除分类",
+    message: `确定删除分类「${cat.name}」吗？其中的条目将移至未分类，不会丢失。`,
+    confirmText: "删除分类",
+    cancelText: "取消",
+    danger: true,
+    tone: "warning",
+  });
+  if (!ok) return;
   await invoke("delete_category", { id: cat.id });
   if (nav.value === cat.id) nav.value = "__all__";
   await reloadAll(selected.value?.id);
@@ -338,8 +558,19 @@ async function backup() {
   if (!dest) return;
   try {
     const msg = await invoke<string>("export_backup", { dest });
-    window.alert(`备份成功\n\n数据库已安全导出至：\n${dest}\n\n${msg}`);
-  } catch (e) { window.alert(`备份失败\n\n${String(e)}`); }
+    await showAlert({
+      title: "备份成功",
+      message: "加密数据库已安全导出：",
+      detail: `${dest}\n\n${msg}`,
+      tone: "success",
+    });
+  } catch (e) {
+    await showAlert({
+      title: "备份失败",
+      message: String(e),
+      tone: "danger",
+    });
+  }
 }
 
 async function restore() {
@@ -351,19 +582,38 @@ async function restore() {
   if (!src || typeof src !== "string") return;
   try {
     const msg = await invoke<string>("validate_backup", { path: src });
-    if (!window.confirm(
-      `即将用这份备份覆盖当前密码库。\n\n备份内容：${msg}\n备份文件：${src}\n\n` +
-      "还原前会自动为当前数据库保存一份安全副本；还原后需要用该备份当时的主密码重新解锁。\n\n确定继续吗？"
-    )) return;
+    const ok = await askConfirm({
+      title: "从备份还原",
+      message:
+        "即将用这份备份覆盖当前密码库。还原前会自动为当前数据库保存一份安全副本；还原后需要用该备份当时的主密码重新解锁。",
+      detail: `备份内容：${msg}\n备份文件：${src}`,
+      confirmText: "继续还原",
+      cancelText: "取消",
+      danger: true,
+      tone: "warning",
+    });
+    if (!ok) return;
     const safety = await invoke<string>("restore_backup", { src });
     selected.value = null;
+    selectedStrength.value = null;
     items.value = [];
     await refreshStatus();
-    window.alert(`还原完成\n\n还原前的数据库已另存为：\n${safety}\n\n请使用该备份当时的主密码重新解锁。`);
-  } catch (e) { window.alert(`无法还原\n\n${String(e)}`); }
+    await showAlert({
+      title: "还原完成",
+      message: "请使用该备份当时的主密码重新解锁。还原前的数据库已另存为：",
+      detail: safety,
+      tone: "success",
+    });
+  } catch (e) {
+    await showAlert({
+      title: "无法还原",
+      message: String(e),
+      tone: "danger",
+    });
+  }
 }
 
-async function openUpdate() {
+function openUpdate() {
   modal.value = "update";
   updateError.value = "";
 }
@@ -376,15 +626,22 @@ async function checkUpdate() {
   } catch (e) {
     updateError.value = String(e);
     updateInfo.value = null;
-  } finally { updateBusy.value = ""; }
+  } finally {
+    updateBusy.value = "";
+  }
 }
 
 async function downloadAndRestart() {
   if (!updateInfo.value?.has_update) return;
-  if (!window.confirm(
-    `下载并重启更新到 v${updateInfo.value.latest_version}？\n\n` +
-    "更新包会先校验 SHA-256 与版本号，校验通过后替换程序并自动重启，密码库数据不受影响。"
-  )) return;
+  const ok = await askConfirm({
+    title: `更新到 v${updateInfo.value.latest_version}`,
+    message:
+      "更新包会先校验 SHA-256 与版本号，校验通过后替换程序并自动重启，密码库数据不受影响。确定现在更新吗？",
+    confirmText: "下载并重启",
+    cancelText: "稍后再说",
+    tone: "info",
+  });
+  if (!ok) return;
   updateBusy.value = "download";
   updateError.value = "";
   downloadProgress.value = null;
@@ -398,40 +655,65 @@ async function downloadAndRestart() {
   }
 }
 
+function handleOpenDataFolder() {
+  invoke("open_data_folder").catch((e) => showToast(String(e), true));
+}
+
+function handleOpenUrl(url: string) {
+  invoke("open_url", { url }).catch((e) => showToast(String(e), true));
+}
+
 function onKeydown(e: KeyboardEvent) {
   onActivity();
   if (!unlocked.value) return;
   if (e.ctrlKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
-    searchInput.value?.focus();
-    searchInput.value?.select();
+    itemListRef.value?.focusSearch();
   } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
-    e.preventDefault(); openAdd();
+    e.preventDefault();
+    openAdd();
   } else if (e.ctrlKey && e.key.toLowerCase() === "g") {
-    e.preventDefault(); void openGenerator();
+    e.preventDefault();
+    void openGenerator();
   } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
-    e.preventDefault(); void lockVault();
+    e.preventDefault();
+    void lockVault();
   } else if (modal.value === "categories" && e.ctrlKey && e.key === "ArrowUp") {
     e.preventDefault();
   }
 }
 
-function onBlur() { hidePassword(); }
+function onBlur() {
+  hidePassword();
+}
 
 let unlistenProgress: (() => void) | undefined;
 
 onMounted(async () => {
+  applyTheme(theme.value);
   await refreshStatus();
-  if (unlocked.value) { await reloadAll(); startIdleTimer(); }
+  if (unlocked.value) {
+    await reloadAll();
+    startIdleTimer();
+  }
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("mousemove", onActivity);
   window.addEventListener("mousedown", onActivity);
   window.addEventListener("wheel", onActivity);
   window.addEventListener("blur", onBlur);
-  unlistenProgress = await listen<{ done: number; total: number }>(
-    "update-progress",
-    (e) => (downloadProgress.value = e.payload)
-  );
+
+  if (isTauriEnv()) {
+    try {
+      unlistenProgress = await listen<{ done: number; total: number }>(
+        "update-progress",
+        (e) => {
+          downloadProgress.value = e.payload;
+        }
+      );
+    } catch {
+      /* ignore in preview */
+    }
+  }
 });
 
 onBeforeUnmount(() => {
@@ -449,296 +731,151 @@ const viewLabel = computed(() => {
   if (nav.value === "__uncategorized__") return "未分类";
   return categories.value.find((c) => c.id === nav.value)?.name ?? "条目";
 });
-
-function issueLabel(issue: string) {
-  return { weak: "弱密码", reused: "重复使用", empty: "密码为空" }[issue] ?? issue;
-}
 </script>
 
 <template>
-  <!-- 锁定 / 首次设置 -->
-  <div v-if="!unlocked" class="lock-screen">
-    <div class="lock-card">
-      <div class="lock-icon">🔐</div>
-      <h1>Password Vault</h1>
-      <p class="muted">{{ initialized ? "输入主密码解锁保险箱" : "首次使用，请设置主密码（至少 8 位，建议 12 位以上）" }}</p>
-      <label>主密码</label>
-      <div class="row">
-        <input
-          v-model="masterInput" :type="showMaster ? 'text' : 'password'"
-          placeholder="主密码" autofocus @keyup.enter="submitMaster"
-        />
-        <button class="btn ghost" @click="showMaster = !showMaster">{{ showMaster ? "隐藏" : "显示" }}</button>
-      </div>
-      <div v-if="masterStrength" class="strength">
-        <div class="bar"><div :style="{ width: masterStrength.score + '%', background: masterStrength.color }"></div></div>
-        <span :style="{ color: masterStrength.color }">{{ masterStrength.label }}</span>
-      </div>
-      <template v-if="!initialized">
-        <label>再次输入主密码</label>
-        <input v-model="masterConfirm" type="password" placeholder="再次输入" @keyup.enter="submitMaster" />
-        <p class="warn">主密码不可找回：忘记主密码将无法解开密码库，请务必牢记。</p>
-      </template>
-      <p v-if="masterError" class="error">{{ masterError }}</p>
-      <button class="btn primary big" @click="submitMaster">{{ initialized ? "解锁" : "设置主密码并进入" }}</button>
-      <p class="muted small">v{{ version }} · 数据仅存本地，AES-256-GCM 加密</p>
-    </div>
-  </div>
+  <div class="app-root">
+    <TitleBar :version="version" :theme="theme" @toggle-theme="toggleTheme" />
 
-  <!-- 主界面 -->
-  <div v-else class="layout">
-    <aside class="sidebar">
-      <div class="brand">🔐 Password Vault</div>
-      <nav>
-        <button :class="{ active: nav === '__all__' }" @click="selectNav('__all__')">
-          全部条目 <span class="count">{{ counts.total }}</span>
-        </button>
-        <button :class="{ active: nav === '__favorites__' }" @click="selectNav('__favorites__')">
-          ⭐ 星标收藏 <span class="count">{{ counts.favorites }}</span>
-        </button>
-        <button :class="{ active: nav === '__uncategorized__' }" @click="selectNav('__uncategorized__')">
-          未分类 <span class="count">{{ counts.uncategorized }}</span>
-        </button>
-        <div class="nav-head">
-          <span>分类</span>
-          <button class="mini" title="管理分类" @click="modal = 'categories'">管理</button>
-        </div>
-        <button
-          v-for="cat in categories" :key="cat.id"
-          :class="{ active: nav === cat.id }" @click="selectNav(cat.id)"
-          @dblclick="renameCategory(cat)"
-        >
-          {{ cat.name }} <span class="count">{{ cat.item_count }}</span>
-        </button>
-        <button :class="{ alert: auditCount > 0 }" @click="openAudit">
-          🛡 安全检查 <span class="count" :class="{ danger: auditCount > 0 }">{{ auditCount }}</span>
-        </button>
-      </nav>
-      <div class="side-actions">
-        <button class="btn" @click="openGenerator">🎲 密码生成器</button>
-        <button class="btn" @click="invoke('open_data_folder').catch((e) => showToast(String(e)))">📂 打开存储目录</button>
-        <button class="btn" @click="backup">💾 导出数据库备份</button>
-        <button class="btn" @click="restore">🔄 从备份还原</button>
-        <button class="btn" @click="openUpdate">⬆ 检查更新</button>
-        <button class="btn danger-outline" @click="lockVault()">🔒 立即锁定</button>
-        <p class="muted small">v{{ version }} · Ctrl+F 搜索 · Ctrl+N 新建 · Ctrl+G 生成器 · Ctrl+L 锁定</p>
-      </div>
-    </aside>
+    <LockScreen
+      v-if="!unlocked"
+      v-model:master-input="masterInput"
+      v-model:master-confirm="masterConfirm"
+      :initialized="initialized"
+      :version="version"
+      :master-error="masterError"
+      :master-strength="masterStrength"
+      :busy="unlockBusy"
+      @submit="submitMaster"
+    />
 
-    <section class="list-pane">
-      <div class="list-head">
-        <input ref="searchInput" v-model="keyword" placeholder="搜索名称、网址、账号、分类…" />
-        <button class="btn primary" @click="openAdd">＋ 新建</button>
-      </div>
-      <div class="list-title">{{ viewLabel }} · {{ items.length }}</div>
-      <div class="item-list">
-        <button
-          v-for="item in items" :key="item.id"
-          class="item" :class="{ selected: selected?.id === item.id }"
-          @click="selectItem(item.id)"
-        >
-          <span class="avatar">{{ item.title.slice(0, 1).toUpperCase() }}</span>
-          <span class="item-main">
-            <span class="item-title">{{ item.title }} <span v-if="item.is_favorite">⭐</span></span>
-            <span class="muted small">{{ item.account || "未设置账号" }}</span>
-          </span>
-        </button>
-        <p v-if="!items.length" class="muted center">没有条目</p>
-      </div>
-    </section>
+    <div v-else class="app-shell">
+      <Sidebar
+        :nav="nav"
+        :counts="counts"
+        :categories="categories"
+        :audit-count="auditCount"
+        @select-nav="selectNav"
+        @open-categories="modal = 'categories'"
+        @rename-category="promptRenameCategory"
+        @open-audit="openAudit"
+        @open-generator="openGenerator"
+        @open-data-folder="handleOpenDataFolder"
+        @backup="backup"
+        @restore="restore"
+        @open-update="openUpdate"
+        @lock="lockVault()"
+      />
 
-    <section class="detail-pane">
-      <template v-if="selected">
-        <div class="detail-head">
-          <h2>{{ selected.title }}</h2>
-          <div class="row">
-            <button class="btn ghost" @click="toggleFavorite">{{ selected.is_favorite ? "⭐ 已收藏" : "☆ 收藏" }}</button>
-            <button class="btn" @click="openEdit">编辑</button>
-            <button class="btn danger-outline" @click="deleteItem">删除</button>
-          </div>
-        </div>
-        <p class="muted small">
-          {{ selected.category_name ?? "未分类" }} ·
-          创建 {{ selected.created_at.slice(0, 16).replace("T", " ") }} ·
-          更新 {{ selected.updated_at.slice(0, 16).replace("T", " ") }}
-        </p>
+      <ItemList
+        ref="itemListRef"
+        v-model:keyword="keyword"
+        :view-label="viewLabel"
+        :items="items"
+        :selected-id="selected?.id ?? null"
+        @select-item="selectItem"
+        @add-item="openAdd"
+      />
 
-        <div class="card">
-          <label>网址</label>
-          <div class="row">
-            <span class="value">{{ selected.url || "（未设置）" }}</span>
-            <button v-if="selected.url" class="btn ghost" @click="invoke('open_url', { url: selected.url }).catch((e) => showToast(String(e)))">打开</button>
-            <button v-if="selected.url" class="btn ghost" @click="copySecret(selected.url, '网址')">复制</button>
-          </div>
-        </div>
-        <div class="card">
-          <label>账号</label>
-          <div class="row">
-            <span class="value">{{ selected.account || "（未设置账号）" }}</span>
-            <button class="btn ghost" @click="copySecret(selected.account, '账号')">复制</button>
-          </div>
-        </div>
-        <div class="card">
-          <label>密码</label>
-          <div class="row">
-            <span class="value mono">{{ pwdVisible ? selected.password : "••••••••••••" }}</span>
-            <button class="btn ghost" @click="togglePassword">{{ pwdVisible ? "隐藏" : "👁 显示" }}</button>
-            <button class="btn ghost" @click="copySecret(selected.password, '密码')">复制</button>
-          </div>
-          <p v-if="pwdVisible" class="muted small">明文 30 秒后自动收起，切换窗口立即收起</p>
-        </div>
-        <div v-if="selected.notes" class="card">
-          <label>备注信息</label>
-          <p class="notes">{{ selected.notes }}</p>
-        </div>
-      </template>
-      <p v-else class="muted center">选择左侧条目查看详情</p>
-    </section>
-
-    <!-- 条目编辑 -->
-    <div v-if="modal === 'item'" class="overlay" @click.self="modal = ''">
-      <div class="dialog">
-        <h3>{{ editingId ? "编辑条目" : "新建条目" }}</h3>
-        <label>标题 *</label>
-        <input v-model="form.title" placeholder="例如: GitHub" />
-        <label>分类</label>
-        <select v-model="form.category_id">
-          <option value="">未分类</option>
-          <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
-        </select>
-        <label>网址</label>
-        <input v-model="form.url" placeholder="https://…" />
-        <label>账号</label>
-        <input v-model="form.account" placeholder="例如: user@example.com" />
-        <label>密码</label>
-        <div class="row">
-          <input v-model="form.password" :type="showFormPwd ? 'text' : 'password'" class="grow" />
-          <button class="btn ghost" @click="showFormPwd = !showFormPwd">{{ showFormPwd ? "隐藏" : "显示" }}</button>
-          <button class="btn" @click="quickGenerate">生成</button>
-        </div>
-        <div v-if="formStrength" class="strength">
-          <div class="bar"><div :style="{ width: formStrength.score + '%', background: formStrength.color }"></div></div>
-          <span :style="{ color: formStrength.color }">{{ formStrength.label }}</span>
-        </div>
-        <label>备注</label>
-        <textarea v-model="form.notes" rows="3" placeholder="备用邮箱、安全提示问题、API Key 或备注…"></textarea>
-        <label class="check"><input v-model="form.is_favorite" type="checkbox" /> 星标收藏</label>
-        <div class="dialog-actions">
-          <button class="btn" @click="modal = ''">取消</button>
-          <button class="btn primary" @click="saveItem">保存</button>
-        </div>
-      </div>
+      <ItemDetail
+        :selected="selected"
+        :pwd-visible="pwdVisible"
+        :strength="selectedStrength"
+        @toggle-favorite="toggleFavorite"
+        @edit="openEdit"
+        @delete="deleteItem"
+        @toggle-password="togglePassword"
+        @open-url="handleOpenUrl"
+        @copy-secret="copySecret"
+      />
     </div>
 
-    <!-- 生成器 -->
-    <div v-if="modal === 'generator'" class="overlay" @click.self="modal = ''">
-      <div class="dialog">
-        <h3>强密码生成器</h3>
-        <div class="row">
-          <input v-model="generated" readonly class="grow mono" />
-          <button class="btn" @click="copySecret(generated, '生成密码')">复制</button>
-          <button class="btn primary" @click="regenerate">换一个</button>
-        </div>
-        <div v-if="genStrength" class="strength">
-          <div class="bar"><div :style="{ width: genStrength.score + '%', background: genStrength.color }"></div></div>
-          <span :style="{ color: genStrength.color }">{{ genStrength.label }} · {{ genStrength.score }}</span>
-        </div>
-        <label>长度：{{ gen.length }}（6~48）</label>
-        <input v-model.number="gen.length" type="range" min="6" max="48" @input="regenerate" />
-        <div class="checks">
-          <label class="check"><input v-model="gen.use_upper" type="checkbox" @change="regenerate" /> 大写字母</label>
-          <label class="check"><input v-model="gen.use_lower" type="checkbox" @change="regenerate" /> 小写字母</label>
-          <label class="check"><input v-model="gen.use_digits" type="checkbox" @change="regenerate" /> 数字</label>
-          <label class="check"><input v-model="gen.use_symbols" type="checkbox" @change="regenerate" /> 符号 @#_</label>
-          <label class="check"><input v-model="gen.exclude_ambiguous" type="checkbox" @change="regenerate" /> 排除易混淆字符 1/l/I、0/O</label>
-        </div>
-        <div class="dialog-actions"><button class="btn" @click="modal = ''">关闭</button></div>
-      </div>
-    </div>
+    <ItemModal
+      ref="itemModalRef"
+      :open="modal === 'item'"
+      :editing-id="editingId"
+      :categories="categories"
+      :initial-form="itemFormInit"
+      :strength="formStrength"
+      @close="modal = ''"
+      @save="saveItem"
+      @generate-password="quickGenerate"
+      @password-change="evaluateFormStrength"
+    />
 
-    <!-- 分类管理 -->
-    <div v-if="modal === 'categories'" class="overlay" @click.self="modal = ''">
-      <div class="dialog">
-        <h3>分类管理</h3>
-        <div class="row">
-          <input v-model="newCategoryName" class="grow" placeholder="新分类名称" @keyup.enter="addCategory" />
-          <button class="btn primary" @click="addCategory">新增</button>
-        </div>
-        <div v-for="cat in categories" :key="cat.id" class="cat-row">
-          <span class="grow">{{ cat.name }} <span class="muted small">({{ cat.item_count }})</span></span>
-          <button class="btn ghost" title="上移" @click="moveCategory(cat, -1)">▲</button>
-          <button class="btn ghost" title="下移" @click="moveCategory(cat, 1)">▼</button>
-          <button class="btn ghost" @click="renameCategory(cat)">重命名</button>
-          <button class="btn danger-outline" @click="deleteCategory(cat)">删除</button>
-        </div>
-        <p class="muted small">删除分类时条目自动移至未分类，不会丢失。</p>
-        <div class="dialog-actions"><button class="btn" @click="modal = ''">关闭</button></div>
-      </div>
-    </div>
+    <GeneratorModal
+      v-model:prefs="gen"
+      :open="modal === 'generator'"
+      :generated="generated"
+      :strength="genStrength"
+      @close="modal = ''"
+      @regenerate="regenerate"
+      @copy="copySecret(generated, '生成密码')"
+    />
 
-    <!-- 安全检查 -->
-    <div v-if="modal === 'audit' && auditReport" class="overlay" @click.self="modal = ''">
-      <div class="dialog wide">
-        <h3>安全检查（共 {{ auditReport.total }} 条）</h3>
-        <div class="row">
-          <button class="btn" :class="{ primary: auditFilter === '' }" @click="auditFilter = ''">全部问题 {{ auditReport.problems.length }}</button>
-          <button class="btn" :class="{ primary: auditFilter === 'weak' }" @click="auditFilter = 'weak'">弱密码 {{ auditReport.weak }}</button>
-          <button class="btn" :class="{ primary: auditFilter === 'reused' }" @click="auditFilter = 'reused'">重复使用 {{ auditReport.reused }}</button>
-          <button class="btn" :class="{ primary: auditFilter === 'empty' }" @click="auditFilter = 'empty'">密码为空 {{ auditReport.empty }}</button>
-        </div>
-        <div class="audit-list">
-          <button v-for="p in auditProblems" :key="p.id" class="cat-row clickable" @click="jumpToItem(p.id)">
-            <span class="grow">{{ p.title }} <span class="muted small">{{ p.category_name ?? "未分类" }} · 强度 {{ p.score }} {{ p.label }}</span></span>
-            <span v-for="issue in p.issues" :key="issue" class="tag">
-              {{ issueLabel(issue) }}{{ issue === "reused" && p.reuse_count ? ` ×${p.reuse_count}` : "" }}
-            </span>
-          </button>
-          <p v-if="!auditProblems.length" class="muted center">没有发现问题 🎉</p>
-        </div>
-        <div class="dialog-actions"><button class="btn" @click="modal = ''">关闭</button></div>
-      </div>
-    </div>
+    <CategoriesModal
+      :open="modal === 'categories'"
+      :categories="categories"
+      @close="modal = ''"
+      @add="addCategory"
+      @rename="renameCategoryInline"
+      @delete="deleteCategory"
+      @move="moveCategory"
+    />
 
-    <!-- 更新 -->
-    <div v-if="modal === 'update'" class="overlay" @click.self="modal = ''">
-      <div class="dialog wide">
-        <h3>检查更新（当前 v{{ version }}）</h3>
-        <p class="muted">
-          更新源：GitHub Releases（qianxiaer/password-vault-app），匿名检查，无需令牌。
-          便携版走热替换，安装版走静默安装，下载后均校验 SHA-256 与版本号。
-        </p>
-        <div class="row">
-          <button class="btn primary" :disabled="!!updateBusy" @click="checkUpdate">
-            {{ updateBusy === "check" ? "检查中…" : "检查更新" }}
-          </button>
-          <button
-            v-if="updateInfo?.has_update" class="btn primary"
-            :disabled="!!updateBusy || (updateInfo.asset_kind === 'portable' && !updateInfo.can_hot_swap)"
-            @click="downloadAndRestart"
-          >
-            {{ updateBusy === "download" ? "下载中…" : updateBusy === "apply" ? "重启中…" : `一键更新到 v${updateInfo.latest_version} 并重启` }}
-          </button>
-        </div>
-        <p v-if="downloadProgress && updateBusy === 'download'" class="muted">
-          已下载 {{ (downloadProgress.done / 1048576).toFixed(1) }} MB
-          <template v-if="downloadProgress.total">/ {{ (downloadProgress.total / 1048576).toFixed(1) }} MB</template>
-        </p>
-        <template v-if="updateInfo">
-          <p v-if="updateInfo.has_update">
-            发现新版本 <strong>v{{ updateInfo.latest_version }}</strong>
-            （{{ (updateInfo.asset_size / 1048576).toFixed(1) }} MB，{{ updateInfo.asset_kind === "installer" ? "安装包" : "便携版" }}）
-          </p>
-          <p v-else>已是最新版本 v{{ updateInfo.latest_version }}。</p>
-          <p v-if="updateInfo.has_update && updateInfo.asset_kind === 'portable' && !updateInfo.can_hot_swap" class="warn">
-            {{ updateInfo.writable_reason }}
-          </p>
-          <pre v-if="updateInfo.notes" class="notes-box">{{ updateInfo.notes }}</pre>
-        </template>
-        <p v-if="updateError" class="error">{{ updateError }}</p>
-        <div class="dialog-actions"><button class="btn" @click="modal = ''">关闭</button></div>
-      </div>
-    </div>
+    <AuditModal
+      :open="modal === 'audit'"
+      :report="auditReport"
+      @close="modal = ''"
+      @jump-to-item="jumpToItem"
+    />
 
-    <div v-if="toast" class="toast">{{ toast }}</div>
+    <UpdateModal
+      :open="modal === 'update'"
+      :version="version"
+      :update-info="updateInfo"
+      :busy="updateBusy"
+      :error="updateError"
+      :progress="downloadProgress"
+      @close="modal = ''"
+      @check="checkUpdate"
+      @download-and-restart="downloadAndRestart"
+    />
+
+    <ConfirmDialog :state="confirmState" @resolve="resolveConfirmDialog" />
+
+    <div
+      v-if="toast"
+      class="pv-toast"
+      :class="{ 'is-error': toast.isError }"
+      role="status"
+      aria-live="polite"
+    >
+      <VaultIcon :name="toast.isError ? 'alert-triangle' : 'check'" :size="15" class="toast-icon" />
+      <span>{{ toast.text }}</span>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.app-root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-detail);
+}
+
+.app-shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 232px 304px 1fr;
+}
+
+@media (max-width: 980px) {
+  .app-shell {
+    grid-template-columns: 210px 264px 1fr;
+  }
+}
+</style>

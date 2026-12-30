@@ -1,0 +1,159 @@
+/* ==========================================================================
+   Password Vault Design Tokens (Dark / Light)
+   ========================================================================== */
+
+:root {
+  /* 尺寸、字体、圆角与动效（主题无关基础变量） */
+  --titlebar-h: 38px;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 140ms;
+  --dur-normal: 200ms;
+}
+
+:root[data-theme="dark"],
+:root:not([data-theme="light"]) {
+  color-scheme: dark;
+
+  /* 表面阶梯：中性碳灰石墨黑 */
+  --bg-titlebar: #0a0c10;
+  --bg-sidebar: #0d0f13;
+  --bg-list: #11141a;
+  --bg-detail: #141820;
+  --bg-surface: #1a1f29;
+  --bg-surface-elevated: #212734;
+  --bg-input: #0e1117;
+
+  /* 边框层次 */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  /* 文字层次 */
+  --text-primary: #eef2f7;
+  --text-secondary: #9aa5b5;
+  --text-tertiary: #6b7688;
+
+  /* 品牌强调色 */
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.36);
+  --accent-ink: #ffffff;
+
+  /* 语义状态色 */
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --success-border: rgba(34, 197, 94, 0.36);
+
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --warning-border: rgba(245, 158, 11, 0.36);
+
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.13);
+  --danger-border: rgba(239, 68, 68, 0.38);
+
+  /* 密码字符着色（防 0/O、1/l/I 混淆） */
+  --pwd-letter: #f1f5f9;
+  --pwd-digit: #60a5fa;
+  --pwd-symbol: #fbbf24;
+
+  /* 滚动条（保障 >= 3:1 非文本对比度） */
+  --scrollbar-thumb: #3c4657;
+  --scrollbar-thumb-hover: #526075;
+  --scrollbar-track: transparent;
+
+  /* 浮层阴影与遮罩 */
+  --backdrop-bg: rgba(4, 7, 12, 0.64);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --lock-glow: radial-gradient(circle at 50% 28%, rgba(59, 130, 246, 0.12) 0%, transparent 58%);
+
+  /* 标题栏关闭按钮 hover */
+  --win-close-hover-bg: #e81123;
+  --win-close-hover-fg: #ffffff;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-titlebar: #eef1f5;
+  --bg-sidebar: #f3f5f8;
+  --bg-list: #f8f9fb;
+  --bg-detail: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #edf0f5;
+  --bg-input: #f8fafc;
+
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: rgba(15, 23, 42, 0.13);
+  --border-strong: rgba(15, 23, 42, 0.22);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-tertiary: #64748b;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-border: rgba(37, 99, 235, 0.32);
+  --accent-ink: #ffffff;
+
+  --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.12);
+  --success-border: rgba(22, 163, 74, 0.32);
+
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.12);
+  --warning-border: rgba(217, 119, 6, 0.34);
+
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --danger-border: rgba(220, 38, 38, 0.34);
+
+  --pwd-letter: #0f172a;
+  --pwd-digit: #2563eb;
+  --pwd-symbol: #c2410c;
+
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-thumb-hover: #64748b;
+  --scrollbar-track: transparent;
+
+  --backdrop-bg: rgba(15, 23, 42, 0.42);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-dialog: 0 20px 50px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --shadow-toast: 0 10px 28px rgba(15, 23, 42, 0.14);
+  --lock-glow: radial-gradient(circle at 50% 28%, rgba(37, 99, 235, 0.09) 0%, transparent 58%);
+
+  --win-close-hover-bg: #e81123;
+  --win-close-hover-fg: #ffffff;
+}
+
+/* ==========================================================================
+   8 组柔和 Squircle 头像配色（深浅双主题自适应）
+   ========================================================================== */
+[data-tone="0"] { --av-bg: rgba(59, 130, 246, 0.16); --av-fg: #60a5fa; --av-bd: rgba(59, 130, 246, 0.28); }
+[data-tone="1"] { --av-bg: rgba(20, 184, 166, 0.16); --av-fg: #2dd4bf; --av-bd: rgba(20, 184, 166, 0.28); }
+[data-tone="2"] { --av-bg: rgba(34, 197, 94, 0.16);  --av-fg: #4ade80; --av-bd: rgba(34, 197, 94, 0.28); }
+[data-tone="3"] { --av-bg: rgba(245, 158, 11, 0.16); --av-fg: #fbbf24; --av-bd: rgba(245, 158, 11, 0.28); }
+[data-tone="4"] { --av-bg: rgba(244, 63, 94, 0.16);  --av-fg: #fb7185; --av-bd: rgba(244, 63, 94, 0.28); }
+[data-tone="5"] { --av-bg: rgba(139, 92, 246, 0.16); --av-fg: #a78bfa; --av-bd: rgba(139, 92, 246, 0.28); }
+[data-tone="6"] { --av-bg: rgba(14, 165, 233, 0.16); --av-fg: #38bdf8; --av-bd: rgba(14, 165, 233, 0.28); }
+[data-tone="7"] { --av-bg: rgba(249, 115, 22, 0.16); --av-fg: #fb923c; --av-bd: rgba(249, 115, 22, 0.28); }
+
+:root[data-theme="light"] [data-tone="0"] { --av-bg: rgba(37, 99, 235, 0.11);  --av-fg: #1d4ed8; --av-bd: rgba(37, 99, 235, 0.22); }
+:root[data-theme="light"] [data-tone="1"] { --av-bg: rgba(13, 148, 136, 0.11); --av-fg: #0f766e; --av-bd: rgba(13, 148, 136, 0.22); }
+:root[data-theme="light"] [data-tone="2"] { --av-bg: rgba(22, 163, 74, 0.11);  --av-fg: #15803d; --av-bd: rgba(22, 163, 74, 0.22); }
+:root[data-theme="light"] [data-tone="3"] { --av-bg: rgba(217, 119, 6, 0.11);  --av-fg: #b45309; --av-bd: rgba(217, 119, 6, 0.22); }
+:root[data-theme="light"] [data-tone="4"] { --av-bg: rgba(225, 29, 72, 0.11);  --av-fg: #be123c; --av-bd: rgba(225, 29, 72, 0.22); }
+:root[data-theme="light"] [data-tone="5"] { --av-bg: rgba(124, 58, 237, 0.11); --av-fg: #6d28d9; --av-bd: rgba(124, 58, 237, 0.22); }
+:root[data-theme="light"] [data-tone="6"] { --av-bg: rgba(2, 132, 199, 0.11);  --av-fg: #0369a1; --av-bd: rgba(2, 132, 199, 0.22); }
+:root[data-theme="light"] [data-tone="7"] { --av-bg: rgba(234, 88, 12, 0.11);  --av-fg: #c2410c; --av-bd: rgba(234, 88, 12, 0.22); }
