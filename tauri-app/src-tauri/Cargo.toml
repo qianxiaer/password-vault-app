@@ -1,6 +1,6 @@
 [package]
 name = "password-vault"
-version = "1.0.3"
+version = "1.0.4"
 description = "Password Vault - 本地加密密码管理（Rust + Tauri 2）"
 authors = ["PasswordVault"]
 edition = "2021"
