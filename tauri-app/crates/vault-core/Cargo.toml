@@ -1,6 +1,6 @@
 [package]
 name = "vault-core"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "Password Vault 核心：与旧 PyQt6 版兼容的加密、数据库、生成器、体检与更新"
 
