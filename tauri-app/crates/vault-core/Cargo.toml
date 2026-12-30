@@ -18,10 +18,11 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "win-system-proxy", "socks-proxy"] }
+winreg = "0.56"
 
 [target.'cfg(not(windows))'.dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 
 [dev-dependencies]
 base64 = "0.22"

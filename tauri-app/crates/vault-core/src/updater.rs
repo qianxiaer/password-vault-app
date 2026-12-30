@@ -385,10 +385,104 @@ fn is_safe_asset_name(name: &str) -> bool {
         && !name.ends_with(' ')
 }
 
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && parts.last().map(|p| p != &s).unwrap_or(true) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(" -> ")
+}
+
+/// 规范化 Windows Internet Settings 的 `ProxyServer` 字符串为代理 URI：
+/// - 裸 `host:port` -> `http://host:port`
+/// - 已带协议前缀（`http://`/`https://`/`socks5://` 等）-> 原样保留
+/// - 分协议映射 `http=...;https=...;socks=...` -> 按 https -> http -> socks 优先选取
+pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let eq_pos = trimmed.find('=');
+    let scheme_pos = trimmed.find("://");
+    if eq_pos.is_some_and(|eq| scheme_pos.map_or(true, |sp| eq < sp)) {
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for part in trimmed.split(';') {
+            let Some((k, v)) = part.split_once('=') else {
+                continue;
+            };
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                entries.push((key, val.to_string()));
+            }
+        }
+        for target_key in ["https", "http", "socks5h", "socks5", "socks"] {
+            if let Some((_, val)) = entries.iter().find(|(k, _)| k == target_key) {
+                if val.contains("://") {
+                    return Some(val.clone());
+                }
+                let scheme = if target_key.starts_with("socks") {
+                    "socks5h"
+                } else {
+                    "http"
+                };
+                return Some(format!("{scheme}://{val}"));
+            }
+        }
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("http://{trimmed}"))
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_system_proxy() -> Option<ureq::Proxy> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+    use winreg::RegKey;
+
+    let reg = RegKey::predef(HKEY_CURRENT_USER);
+    let settings = reg
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            KEY_READ,
+        )
+        .ok()?;
+    let enabled: u32 = settings.get_value("ProxyEnable").ok()?;
+    if enabled != 1 {
+        return None;
+    }
+    let server: String = settings.get_value("ProxyServer").ok()?;
+    let uri = parse_windows_proxy_server(&server)?;
+    ureq::Proxy::new(&uri).ok()
+}
+
+fn resolve_proxy() -> Option<ureq::Proxy> {
+    if let Some(proxy) = ureq::Proxy::try_from_env() {
+        return Some(proxy);
+    }
+    #[cfg(windows)]
+    {
+        read_windows_system_proxy()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 fn build_agent() -> ureq::Agent {
     let builder = ureq::config::Config::builder()
         .max_redirects(0)
         .http_status_as_error(false)
+        .proxy(resolve_proxy())
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(30)));
     #[cfg(windows)]
@@ -408,13 +502,13 @@ fn http_get_following(
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
     let mut current = initial_url.to_string();
     for hop in 0..=MAX_REDIRECTS {
-        let mut req = agent
+        let req = agent
             .get(&current)
             .header("Cache-Control", "no-store")
             .header("User-Agent", concat!("PasswordVault/", env!("CARGO_PKG_VERSION")));
         let resp = req
             .call()
-            .map_err(|e| format!("请求{what}失败: {e}"))?;
+            .map_err(|e| format!("请求{what}失败: {}", format_error_chain(&e)))?;
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             if hop == MAX_REDIRECTS {
@@ -470,7 +564,7 @@ fn fetch_bytes_limited(
     loop {
         let n = reader
             .read(&mut chunk)
-            .map_err(|e| format!("读取{what}失败: {e}"))?;
+            .map_err(|e| format!("读取{what}失败: {}", format_error_chain(&e)))?;
         if n == 0 {
             break;
         }
@@ -947,7 +1041,9 @@ fn download_update_inner(
         let mut downloaded = 0u64;
         let mut chunk = [0u8; 64 * 1024];
         loop {
-            let n = reader.read(&mut chunk).map_err(|e| format!("下载更新包失败: {e}"))?;
+            let n = reader
+                .read(&mut chunk)
+                .map_err(|e| format!("下载更新包失败: {}", format_error_chain(&e)))?;
             if n == 0 {
                 break;
             }
@@ -1265,5 +1361,67 @@ mod tests {
     fn pe_version_rejects_non_pe() {
         assert!(verify_pe_bytes_version(b"not a pe file at all........", ParsedVersion(0, 2, 0, 0)).is_err());
         assert!(verify_pe_bytes_version(&[], ParsedVersion(0, 2, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn windows_proxy_server_parse() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http://127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks5://127.0.0.1:7897").as_deref(),
+            Some("socks5://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7897;https=127.0.0.1:7898").as_deref(),
+            Some("http://127.0.0.1:7898")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7897;socks=127.0.0.1:7899").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:7899").as_deref(),
+            Some("socks5h://127.0.0.1:7899")
+        );
+        assert_eq!(parse_windows_proxy_server("   "), None);
+    }
+
+    #[test]
+    fn error_chain_formats_nested_causes() {
+        #[derive(Debug)]
+        struct Outer(&'static str, std::io::Error);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.1)
+            }
+        }
+
+        let err = Outer("outer failure", std::io::Error::new(std::io::ErrorKind::TimedOut, "inner timeout"));
+        let msg = format_error_chain(&err);
+        assert!(msg.contains("outer failure"), "msg={msg}");
+        assert!(msg.contains("inner timeout"), "msg={msg}");
+        assert!(msg.contains(" -> "), "msg={msg}");
+    }
+
+    #[test]
+    #[ignore = "需要连接 GitHub Releases 实网验证"]
+    fn live_check_for_updates_via_system_proxy() {
+        let info = check_for_updates().expect("应能通过系统代理正常拉取 latest.json");
+        assert!(!info.latest_version.is_empty());
+        println!(
+            "live check ok: current={}, latest={}, tag={}, asset={}",
+            info.current_version, info.latest_version, info.tag_name, info.asset_name
+        );
     }
 }
