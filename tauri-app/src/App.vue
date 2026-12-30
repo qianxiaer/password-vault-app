@@ -26,7 +26,6 @@ import ItemList from "./components/ItemList.vue";
 import ItemModal from "./components/ItemModal.vue";
 import LockScreen from "./components/LockScreen.vue";
 import Sidebar from "./components/Sidebar.vue";
-import TitleBar from "./components/TitleBar.vue";
 import UpdateModal from "./components/UpdateModal.vue";
 import VaultIcon from "./components/VaultIcon.vue";
 
@@ -735,22 +734,23 @@ const viewLabel = computed(() => {
 
 <template>
   <div class="app-root">
-    <TitleBar :version="version" :theme="theme" @toggle-theme="toggleTheme" />
-
     <LockScreen
       v-if="!unlocked"
       v-model:master-input="masterInput"
       v-model:master-confirm="masterConfirm"
       :initialized="initialized"
       :version="version"
+      :theme="theme"
       :master-error="masterError"
       :master-strength="masterStrength"
       :busy="unlockBusy"
+      @toggle-theme="toggleTheme"
       @submit="submitMaster"
     />
 
     <div v-else class="app-shell">
       <Sidebar
+        :version="version"
         :nav="nav"
         :counts="counts"
         :categories="categories"
@@ -781,6 +781,8 @@ const viewLabel = computed(() => {
         :selected="selected"
         :pwd-visible="pwdVisible"
         :strength="selectedStrength"
+        :theme="theme"
+        @toggle-theme="toggleTheme"
         @toggle-favorite="toggleFavorite"
         @edit="openEdit"
         @delete="deleteItem"

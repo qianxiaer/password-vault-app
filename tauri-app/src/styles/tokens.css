@@ -4,7 +4,8 @@
 
 :root {
   /* 尺寸、字体、圆角与动效（主题无关基础变量） */
-  --titlebar-h: 38px;
+  --win-controls-h: 36px;
+  --top-zone-h: 52px;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --radius-xs: 6px;
@@ -22,7 +23,6 @@
   color-scheme: dark;
 
   /* 表面阶梯：中性碳灰石墨黑 */
-  --bg-titlebar: #0a0c10;
   --bg-sidebar: #0d0f13;
   --bg-list: #11141a;
   --bg-detail: #141820;
@@ -85,7 +85,6 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --bg-titlebar: #eef1f5;
   --bg-sidebar: #f3f5f8;
   --bg-list: #f8f9fb;
   --bg-detail: #ffffff;

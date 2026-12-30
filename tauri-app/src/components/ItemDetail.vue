@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import type { ItemDetail, Strength } from "../types";
+import type { ItemDetail, Strength, ThemeMode } from "../types";
 import { getAvatarInitial, getAvatarTone } from "../utils/avatar";
 import { tokenizePassword } from "../utils/passwordTokens";
 import VaultIcon from "./VaultIcon.vue";
+import WindowControls from "./WindowControls.vue";
 
 const props = defineProps<{
   selected: ItemDetail | null;
   pwdVisible: boolean;
   strength: Strength | null;
+  theme: ThemeMode;
 }>();
 
 const emit = defineEmits<{
+  toggleTheme: [];
   toggleFavorite: [];
   edit: [];
   delete: [];
@@ -55,8 +58,14 @@ function formatTs(raw: string) {
 </script>
 
 <template>
-  <section class="detail-pane scroll-area" aria-label="条目详情">
-    <div v-if="selected" class="detail-container">
+  <section class="detail-pane" aria-label="条目详情">
+    <div class="detail-chrome">
+      <div class="detail-drag" data-tauri-drag-region></div>
+      <WindowControls :theme="theme" @toggle-theme="emit('toggleTheme')" />
+    </div>
+
+    <div class="detail-scroll scroll-area">
+      <div v-if="selected" class="detail-container">
       <header class="detail-hero">
         <div class="hero-identity">
           <span class="squircle-avatar lg" :data-tone="getAvatarTone(selected.title)">
@@ -241,15 +250,40 @@ function formatTs(raw: string) {
         <div class="shortcut-item"><kbd class="kbd">Ctrl+L</kbd><span>立即锁定</span></div>
       </div>
     </div>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .detail-pane {
   background: var(--bg-detail);
-  padding: 22px 24px;
-  overflow-y: auto;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-chrome {
+  height: var(--win-controls-h);
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+}
+
+.detail-drag {
+  flex: 1;
+  min-width: 32px;
+}
+
+.detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 8px 24px 24px;
   display: flex;
   flex-direction: column;
 }

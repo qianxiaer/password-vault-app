@@ -29,7 +29,7 @@ defineExpose({ focusSearch });
 
 <template>
   <section class="list-pane" aria-label="条目列表">
-    <div class="list-toolbar">
+    <div class="list-toolbar" data-tauri-drag-region>
       <div class="search-box">
         <VaultIcon name="search" :size="14" class="search-ico" />
         <input
@@ -141,10 +141,11 @@ defineExpose({ focusSearch });
 }
 
 .list-toolbar {
+  height: var(--top-zone-h);
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
 }
@@ -257,6 +258,7 @@ defineExpose({ focusSearch });
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 8px 12px;
   display: flex;
   flex-direction: column;

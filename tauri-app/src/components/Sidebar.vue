@@ -3,6 +3,7 @@ import type { Category, Counts } from "../types";
 import VaultIcon from "./VaultIcon.vue";
 
 defineProps<{
+  version: string;
   nav: string;
   counts: Counts;
   categories: Category[];
@@ -25,6 +26,14 @@ const emit = defineEmits<{
 
 <template>
   <aside class="sidebar">
+    <div class="sidebar-brand" data-tauri-drag-region>
+      <span class="brand-badge">
+        <VaultIcon name="shield-lock" :size="14" :stroke-width="2" />
+      </span>
+      <span class="brand-name">Password Vault</span>
+      <span v-if="version" class="version-pill tnum">v{{ version }}</span>
+    </div>
+
     <nav class="nav-scroll scroll-area" aria-label="密码库导航">
       <div class="nav-group">
         <button
@@ -202,11 +211,60 @@ const emit = defineEmits<{
   min-height: 0;
 }
 
+.sidebar-brand {
+  height: var(--top-zone-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 14px;
+}
+
+.sidebar-brand > * {
+  pointer-events: none;
+}
+
+.brand-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.version-pill {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+
 .nav-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 10px 8px;
+  overscroll-behavior: contain;
+  padding: 4px 10px 8px;
 }
 
 .nav-group {

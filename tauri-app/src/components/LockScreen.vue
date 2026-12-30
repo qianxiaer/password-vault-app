@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import type { Strength } from "../types";
+import type { Strength, ThemeMode } from "../types";
 import VaultIcon from "./VaultIcon.vue";
+import WindowControls from "./WindowControls.vue";
 
 defineProps<{
   initialized: boolean;
   version: string;
+  theme: ThemeMode;
   masterInput: string;
   masterConfirm: string;
   masterError: string;
@@ -14,6 +16,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  toggleTheme: [];
   "update:masterInput": [value: string];
   "update:masterConfirm": [value: string];
   submit: [];
@@ -23,8 +26,14 @@ const showMaster = ref(false);
 </script>
 
 <template>
-  <main class="lock-screen scroll-area">
-    <div class="lock-card">
+  <div class="lock-shell">
+    <div class="lock-chrome">
+      <div class="lock-drag" data-tauri-drag-region></div>
+      <WindowControls :theme="theme" @toggle-theme="emit('toggleTheme')" />
+    </div>
+
+    <main class="lock-screen scroll-area">
+      <div class="lock-card">
       <div class="lock-header">
         <div class="lock-emblem">
           <VaultIcon name="shield-lock" :size="24" :stroke-width="1.8" />
@@ -105,19 +114,42 @@ const showMaster = ref(false);
         <span>数据仅存本地 · AES-256-GCM 加密</span>
       </footer>
     </div>
-  </main>
+    </main>
+  </div>
 </template>
 
 <style scoped>
+.lock-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-sidebar);
+  background-image: var(--lock-glow);
+}
+
+.lock-chrome {
+  height: var(--win-controls-h);
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+}
+
+.lock-drag {
+  flex: 1;
+  min-width: 40px;
+}
+
 .lock-screen {
   flex: 1;
   min-height: 0;
   display: grid;
   place-items: center;
-  padding: 20px 24px;
-  background-color: var(--bg-sidebar);
-  background-image: var(--lock-glow);
+  place-items: safe center;
+  padding: 8px 24px 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .lock-card {
