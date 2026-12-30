@@ -59,7 +59,7 @@ function toggleTheme() {
 
 const initialized = ref(false);
 const unlocked = ref(false);
-const version = ref("1.0.1");
+const version = ref("1.0.2");
 const masterInput = ref("");
 const masterConfirm = ref("");
 const masterError = ref("");
